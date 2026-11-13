@@ -353,13 +353,8 @@ mod tests {
         let result = lof(&data, &config).expect("should compute");
 
         // Points deep in cluster should have LOF close to 1
-        for i in 3..17 {
-            assert!(
-                result.scores[i] < 1.5,
-                "inlier {} has LOF = {}, expected < 1.5",
-                i,
-                result.scores[i]
-            );
+        for (i, &score) in result.scores.iter().enumerate().take(17).skip(3) {
+            assert!(score < 1.5, "inlier {i} has LOF = {score}, expected < 1.5");
         }
     }
 
@@ -413,12 +408,10 @@ mod tests {
         let result = lof(&data, &config).expect("should compute");
 
         // Interior points should have LOF close to 1
-        for i in 3..17 {
+        for (i, &score) in result.scores.iter().enumerate().take(17).skip(3) {
             assert!(
-                (result.scores[i] - 1.0).abs() < 0.5,
-                "uniform point {} has LOF = {}, expected ~1.0",
-                i,
-                result.scores[i]
+                (score - 1.0).abs() < 0.5,
+                "uniform point {i} has LOF = {score}, expected ~1.0"
             );
         }
     }

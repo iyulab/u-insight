@@ -402,11 +402,10 @@ mod tests {
 
         // The last 3 points are outliers — they should have high scores
         let n = data.len();
-        for i in (n - 3)..n {
+        for (i, &score) in result.scores.iter().enumerate().skip(n - 3) {
             assert!(
-                result.scores[i] > 0.5,
-                "outlier point {i} score = {} should be > 0.5",
-                result.scores[i]
+                score > 0.5,
+                "outlier point {i} score = {score} should be > 0.5"
             );
         }
     }

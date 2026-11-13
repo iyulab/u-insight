@@ -1262,9 +1262,9 @@ mod tests {
         ];
         let names: Vec<String> = (0..5).map(|i| format!("f{i}")).collect();
         let result = feature_analysis(&features, &names, &FeatureConfig::default()).unwrap();
-        for j in 0..5 {
+        for (j, row) in result.vif_results.iter().enumerate().take(5) {
             let expected = vif_by_regression(&features, j);
-            let got = result.vif_results[j].vif;
+            let got = row.vif;
             assert!(
                 (got - expected).abs() <= 1e-8 * expected,
                 "feature {j}: {got} vs regression {expected}"
