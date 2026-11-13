@@ -234,7 +234,9 @@ impl<'a> KdTree<'a> {
     }
 
     /// Every other row within `radius` of row `i`, as `(index, distance)`,
-    /// ordered by distance and then by index — the prefix a full sort keeps.
+    /// ordered by distance and then by index — the prefix a full sort keeps. The reference the
+    /// range queries that serve DBSCAN ([`Self::count_within`], [`Self::take_within`]) are tested against.
+    #[cfg(test)]
     pub(crate) fn within(&self, i: usize, radius: f64) -> Vec<(usize, f64)> {
         let mut out = Vec::new();
         let mut offsets = vec![0.0_f64; self.data[i].len()];
@@ -243,6 +245,7 @@ impl<'a> KdTree<'a> {
         out
     }
 
+    #[cfg(test)]
     fn range(
         &self,
         i: usize,
@@ -295,6 +298,227 @@ impl<'a> KdTree<'a> {
                     offsets[dim] = before;
                 }
             }
+        }
+    }
+
+    /// How many other rows lie within `radius` of row `i`, counted up to `cap` and then given
+    /// up: `cap` means "at least `cap`". A row is within when [`Self::within`] would return it.
+    pub(crate) fn count_within(&self, i: usize, radius: f64, cap: usize) -> usize {
+        let mut offsets = vec![0.0_f64; self.data[i].len()];
+        let mut found = 0;
+        self.count(i, radius, cap, 0, 0.0, &mut offsets, &mut found);
+        found
+    }
+
+    /// The descent behind [`Self::count_within`]; true once `cap` rows are found.
+    #[allow(clippy::too_many_arguments)]
+    fn count(
+        &self,
+        i: usize,
+        radius: f64,
+        cap: usize,
+        node: usize,
+        rd: f64,
+        offsets: &mut [f64],
+        found: &mut usize,
+    ) -> bool {
+        if *found >= cap {
+            return true;
+        }
+        match self.nodes[node] {
+            Node::Leaf { lo, hi } => {
+                let limit = radius * (1.0 + SLACK);
+                for p in lo..hi {
+                    if self.order[p] == i {
+                        continue;
+                    }
+                    if let Some(squared) = squared_euclidean_within(
+                        &self.data[i],
+                        &self.rows[p * self.dims..(p + 1) * self.dims],
+                        limit * limit,
+                    ) {
+                        if squared.sqrt() <= radius {
+                            *found += 1;
+                            if *found >= cap {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                false
+            }
+            Node::Split {
+                dim,
+                at,
+                left,
+                right,
+            } => {
+                let gap = self.data[i][dim] - at;
+                let (near, far) = if gap < 0.0 {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
+                if self.count(i, radius, cap, near, rd, offsets, found) {
+                    return true;
+                }
+                let before = offsets[dim];
+                let after = gap.abs().max(before);
+                let far_rd = rd - before * before + after * after;
+                let limit = radius * (1.0 + SLACK);
+                if far_rd <= limit * limit {
+                    offsets[dim] = after;
+                    let done = self.count(i, radius, cap, far, far_rd, offsets, found);
+                    offsets[dim] = before;
+                    return done;
+                }
+                false
+            }
+        }
+    }
+
+    /// A pool holding every row of the tree, to take rows out of with [`Self::take_within`].
+    pub(crate) fn unclaimed(&self) -> Unclaimed {
+        let nodes = self.nodes.len();
+        let mut held = vec![0usize; nodes];
+        let mut parent = vec![usize::MAX; nodes];
+        let mut leaf_of = vec![0usize; self.order.len()];
+        // A node is stored before its children, so the children are done first from the back.
+        for node in (0..nodes).rev() {
+            match self.nodes[node] {
+                Node::Leaf { lo, hi } => {
+                    held[node] = hi - lo;
+                    for slot in &mut leaf_of[lo..hi] {
+                        *slot = node;
+                    }
+                }
+                Node::Split { left, right, .. } => {
+                    held[node] = held[left] + held[right];
+                    parent[left] = node;
+                    parent[right] = node;
+                }
+            }
+        }
+        let mut position_of = vec![0usize; self.order.len()];
+        for (p, &row) in self.order.iter().enumerate() {
+            position_of[row] = p;
+        }
+        Unclaimed {
+            free: vec![true; self.order.len()],
+            held,
+            parent,
+            leaf_of,
+            position_of,
+        }
+    }
+
+    /// The rows of `pool` within `radius` of row `i` -- the rows [`Self::within`] would return that
+    /// are still in the pool -- taken out of it, in no particular order. A cell with no row left
+    /// in the pool is not entered, so rows taken once are not met again: a point whose
+    /// neighbourhood holds most of the table costs what it newly claims, not the whole of it.
+    pub(crate) fn take_within(&self, i: usize, radius: f64, pool: &mut Unclaimed) -> Vec<usize> {
+        let mut offsets = vec![0.0_f64; self.data[i].len()];
+        let mut positions = Vec::new();
+        self.take(i, radius, 0, 0.0, &mut offsets, pool, &mut positions);
+        positions
+            .into_iter()
+            .map(|p| {
+                pool.remove_position(p);
+                self.order[p]
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn take(
+        &self,
+        i: usize,
+        radius: f64,
+        node: usize,
+        rd: f64,
+        offsets: &mut [f64],
+        pool: &Unclaimed,
+        out: &mut Vec<usize>,
+    ) {
+        if pool.held[node] == 0 {
+            return;
+        }
+        match self.nodes[node] {
+            Node::Leaf { lo, hi } => {
+                let limit = radius * (1.0 + SLACK);
+                for p in lo..hi {
+                    if !pool.free[p] || self.order[p] == i {
+                        continue;
+                    }
+                    if let Some(squared) = squared_euclidean_within(
+                        &self.data[i],
+                        &self.rows[p * self.dims..(p + 1) * self.dims],
+                        limit * limit,
+                    ) {
+                        if squared.sqrt() <= radius {
+                            out.push(p);
+                        }
+                    }
+                }
+            }
+            Node::Split {
+                dim,
+                at,
+                left,
+                right,
+            } => {
+                let gap = self.data[i][dim] - at;
+                let (near, far) = if gap < 0.0 {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
+                self.take(i, radius, near, rd, offsets, pool, out);
+                let before = offsets[dim];
+                let after = gap.abs().max(before);
+                let far_rd = rd - before * before + after * after;
+                let limit = radius * (1.0 + SLACK);
+                if far_rd <= limit * limit {
+                    offsets[dim] = after;
+                    self.take(i, radius, far, far_rd, offsets, pool, out);
+                    offsets[dim] = before;
+                }
+            }
+        }
+    }
+}
+
+/// The rows of a [`KdTree`] not yet taken out of it, and how many each cell of the tree still holds.
+pub(crate) struct Unclaimed {
+    /// Whether the row at each position of the tree's leaf order is still in the pool.
+    free: Vec<bool>,
+    /// The rows still in the pool under each node.
+    held: Vec<usize>,
+    parent: Vec<usize>,
+    /// The leaf holding each position.
+    leaf_of: Vec<usize>,
+    /// The position of each row in the tree's leaf order.
+    position_of: Vec<usize>,
+}
+
+impl Unclaimed {
+    /// Takes `row` out of the pool (nothing happens when it is out already).
+    pub(crate) fn remove(&mut self, row: usize) {
+        self.remove_position(self.position_of[row]);
+    }
+
+    fn remove_position(&mut self, position: usize) {
+        if !self.free[position] {
+            return;
+        }
+        self.free[position] = false;
+        let mut node = self.leaf_of[position];
+        loop {
+            self.held[node] -= 1;
+            if self.parent[node] == usize::MAX {
+                break;
+            }
+            node = self.parent[node];
         }
     }
 }
@@ -419,6 +643,29 @@ mod tests {
                         expected,
                         "n {n} dims {dims} row {i} k {k}"
                     );
+                    // The DBSCAN queries: a count that stops at its cap, and the rows of a pool
+                    // within the radius, each taken once.
+                    for cap in [1, 4, 1000] {
+                        assert_eq!(
+                            tree.count_within(i, radius, cap),
+                            expected.len().min(cap),
+                            "n {n} dims {dims} row {i} k {k} cap {cap}"
+                        );
+                    }
+                    let mut pool = tree.unclaimed();
+                    let mut want: Vec<usize> = expected.iter().map(|&(j, _)| j).collect();
+                    want.sort_unstable();
+                    let mut taken = tree.take_within(i, radius, &mut pool);
+                    taken.sort_unstable();
+                    assert_eq!(taken, want, "n {n} dims {dims} row {i} k {k}");
+                    assert!(tree.take_within(i, radius, &mut pool).is_empty());
+                    // With every third row already taken out, those are left out of the answer.
+                    let mut pool = tree.unclaimed();
+                    (0..n).filter(|r| r % 3 == 0).for_each(|r| pool.remove(r));
+                    let mut part = tree.take_within(i, radius, &mut pool);
+                    part.sort_unstable();
+                    let kept: Vec<usize> = want.iter().copied().filter(|r| r % 3 != 0).collect();
+                    assert_eq!(part, kept, "n {n} dims {dims} row {i} k {k}");
                     // One descent gives the same distance and the neighbours a sort keeps.
                     let (got_kth, got) = tree.neighbourhood(i, k, 1e-12);
                     assert_eq!(got_kth.to_bits(), kth.to_bits());

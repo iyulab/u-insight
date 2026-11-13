@@ -787,28 +787,28 @@ pub fn dbscan(data: &[Vec<f64>], config: &DbscanConfig) -> Result<DbscanResult, 
     let eps = config.epsilon;
     let min_pts = config.min_samples;
 
-    // The ε-neighbourhood of a point (itself included), by ascending index —
-    // the order a scan of every row gives, which fixes which cluster claims a
-    // border point. A k-d tree answers it by visiting the cells within ε,
-    // and it is asked once per point, when the point is first met: no
-    // neighbour list is kept, so memory is `O(n)` however many points lie
-    // within ε of one another (the lists of every point at once were `n²`).
+    // A point is core when at least `min_pts` points lie within ε of it, itself
+    // included: counting stops at `min_pts`, so a point in a dense region costs the
+    // few cells that hold its first neighbours, not the whole neighbourhood.
+    //
+    // Expanding a cluster needs the neighbours of a core point that nothing has
+    // claimed yet -- no label and not in the queue. Those are taken out of a pool
+    // the k-d tree prunes by: a cell whose rows are all claimed is not entered, so
+    // every point is met once, when it is claimed, and a core point whose
+    // neighbourhood is most of the table costs what it newly claims. (Asking each
+    // core point for its whole neighbourhood is `O(n²)` where clusters are denser
+    // than ε is wide: 146 s on 100,000 standardized rows in 7 columns.) A claimed
+    // batch is queued by ascending index -- the order a scan of every row gives,
+    // which fixes which cluster claims a border point -- so the labels are those
+    // of the scan, row for row.
     let tree = crate::knn::KdTree::new(data);
-    let region = |i: usize| -> Vec<usize> {
-        let mut near: Vec<usize> = tree.within(i, eps).into_iter().map(|(j, _)| j).collect();
-        near.push(i);
-        near.sort_unstable();
-        near
-    };
+    let is_core = |i: usize| tree.count_within(i, eps, min_pts - 1) + 1 >= min_pts;
+    let mut unclaimed = tree.unclaimed();
 
     // DBSCAN main loop
     let mut core_points = vec![false; n];
     let mut labels: Vec<Option<usize>> = vec![None; n];
     let mut visited = vec![false; n];
-    // Rows already in the queue: a row queued twice is handled at its first
-    // turn (it is labelled then), so the second entry changes nothing — leaving
-    // it out keeps the queue at `n` entries rather than one per neighbour.
-    let mut queued = vec![false; n];
     let mut cluster_id = 0;
 
     for i in 0..n {
@@ -817,8 +817,7 @@ pub fn dbscan(data: &[Vec<f64>], config: &DbscanConfig) -> Result<DbscanResult, 
         }
         visited[i] = true;
 
-        let neighbours = region(i);
-        core_points[i] = neighbours.len() >= min_pts;
+        core_points[i] = is_core(i);
         if !core_points[i] {
             // Will be noise or border (assigned later if reachable from a core)
             continue;
@@ -826,36 +825,26 @@ pub fn dbscan(data: &[Vec<f64>], config: &DbscanConfig) -> Result<DbscanResult, 
 
         // Start a new cluster from this core point
         labels[i] = Some(cluster_id);
+        unclaimed.remove(i);
 
         // Expand cluster using iterative BFS
         let mut queue = std::collections::VecDeque::new();
-        for &nb in &neighbours {
-            if labels[nb].is_none() && !queued[nb] {
-                queued[nb] = true;
-                queue.push_back(nb);
-            }
-        }
+        let mut claim = |from: usize, queue: &mut std::collections::VecDeque<usize>| {
+            let mut claimed = tree.take_within(from, eps, &mut unclaimed);
+            claimed.sort_unstable();
+            queue.extend(claimed);
+        };
+        claim(i, &mut queue);
 
         while let Some(q) = queue.pop_front() {
-            if labels[q].is_some() {
-                // Already assigned to this or another cluster
-                continue;
-            }
-
             labels[q] = Some(cluster_id);
 
             if !visited[q] {
                 visited[q] = true;
-                let neighbours = region(q);
-                core_points[q] = neighbours.len() >= min_pts;
+                core_points[q] = is_core(q);
                 if core_points[q] {
                     // Expand from this core point too
-                    for &nb in &neighbours {
-                        if labels[nb].is_none() && !queued[nb] {
-                            queued[nb] = true;
-                            queue.push_back(nb);
-                        }
-                    }
+                    claim(q, &mut queue);
                 }
             }
         }
