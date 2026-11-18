@@ -10,8 +10,9 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ### Changed
 
-- Requires u-analytics 0.36 (short-run control charts, a fixed centre for the individuals chart); nothing u-insight uses changed.
+- Requires u-analytics 0.37 (short-run control charts, Hotelling T² charts, a fixed centre for the individuals chart); nothing u-insight uses changed.
 - `dbscan` (and `insight_dbscan`, the WebAssembly and .NET bindings) is much faster where the clusters are denser than ε is wide, with the same result: asking each core point for its whole neighbourhood met every point of a cluster once per point of that cluster, `O(n²)`. A point now counts its neighbours only up to `min_samples` to decide whether it is core, and the neighbours a cluster still has to claim are taken out of a pool the k-d tree skips cells of once their rows are all claimed, so every row is met once when it is claimed. On 100,000 standardized rows in 7 columns (five dense clusters, ε 0.5, `min_samples` 5) it takes 0.6 s instead of 146 s (50,000 rows: 0.2 s instead of 31 s; 12 columns: 1.0 s instead of 69 s); at an ε where the neighbourhoods are small the time is unchanged. The labels, the core points and the cluster numbering are those of scanning every row, border points included (the existing comparison test, plus range-query tests against a full sort).
+- Requires u-numflow 0.17, whose t, F and chi-squared tails and incomplete beta and gamma functions keep their digits at large shapes.
 
 ## [0.43.1] - 2026-11-14
 
