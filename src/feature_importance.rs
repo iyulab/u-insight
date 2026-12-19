@@ -463,10 +463,135 @@ struct LinearFit {
 }
 
 impl LinearFit {
+    /// Fits a ridge regression on centred, unit-variance predictors with the
+    /// penalty chosen by generalized cross-validation (Golub, Heath & Wahba
+    /// 1979), from one eigendecomposition of the predictors' Gram matrix.
+    ///
+    /// Ordinary least squares is not a usable scoring model here: with
+    /// collinear predictors (one column a combination of others, or nearly)
+    /// it splits the weight into large coefficients of opposite sign, and
+    /// shuffling one of them moves the prediction far outside the target's
+    /// range -- importances of hundreds in R² units, ranked by the accident of
+    /// the split. The penalty shares the weight among such columns; GCV picks
+    /// it from the data, so a well-posed problem keeps a penalty near zero and
+    /// the scores of plain least squares. Standardizing makes the penalty treat
+    /// every column alike whatever its unit.
+    ///
+    /// `None` when the eigendecomposition fails or no predictor varies.
+    fn ridge_gcv(target: &[f64], predictors: &[&[f64]], n: usize) -> Option<Self> {
+        let p = predictors.len();
+        let nf = n as f64;
+        let y_mean = target.iter().sum::<f64>() / nf;
+        let means: Vec<f64> = predictors
+            .iter()
+            .map(|f| f.iter().sum::<f64>() / nf)
+            .collect();
+        // Spread of each column; a constant column gets weight 0.
+        let scales: Vec<f64> = predictors
+            .iter()
+            .zip(&means)
+            .map(|(f, &m)| f.iter().map(|&x| (x - m) * (x - m)).sum::<f64>().sqrt())
+            .collect();
+        let varies: Vec<bool> = predictors
+            .iter()
+            .zip(&scales)
+            .zip(&means)
+            .map(|((f, &s), &m)| {
+                let size = f.iter().map(|&x| x * x).sum::<f64>().sqrt();
+                s > 1e-12 * size.max(m.abs() * nf.sqrt()) && s > 0.0
+            })
+            .collect();
+        if !varies.iter().any(|&v| v) {
+            return Some(Self {
+                slopes: vec![0.0; p],
+                means,
+                y_mean,
+            });
+        }
+        let z = |j: usize, i: usize| (predictors[j][i] - means[j]) / scales[j];
+
+        // Gram matrix of the standardized columns (unit diagonal) and X'y.
+        let mut gram = vec![0.0; p * p];
+        let mut xty = vec![0.0; p];
+        for j in 0..p {
+            if !varies[j] {
+                gram[j * p + j] = 1.0; // decoupled; its X'y is 0, so its slope is 0
+                continue;
+            }
+            xty[j] = (0..n).map(|i| z(j, i) * (target[i] - y_mean)).sum();
+            for k in j..p {
+                if !varies[k] {
+                    continue;
+                }
+                let g: f64 = (0..n).map(|i| z(j, i) * z(k, i)).sum();
+                gram[j * p + k] = g;
+                gram[k * p + j] = g;
+            }
+        }
+        let (eigenvalues, vectors) = Matrix::new(p, p, gram).ok()?.eigen_symmetric().ok()?;
+        let d: Vec<f64> = eigenvalues.iter().map(|&v| v.max(0.0)).collect();
+        // X'y in the eigenbasis.
+        let w: Vec<f64> = (0..p)
+            .map(|i| (0..p).map(|j| vectors.get(j, i) * xty[j]).sum())
+            .collect();
+        let yy: f64 = target.iter().map(|&y| (y - y_mean) * (y - y_mean)).sum();
+
+        // GCV(λ) = n · RSS(λ) / (n − df(λ))², over a log grid relative to the
+        // mean eigenvalue (= 1 for unit-diagonal Gram, scaled by p/n).
+        let d_mean = d.iter().sum::<f64>() / p as f64;
+        let gcv = |lambda: f64| -> f64 {
+            let mut rss = yy;
+            let mut df = 0.0;
+            for (&di, &wi) in d.iter().zip(&w) {
+                let denom = di + lambda;
+                if denom <= 0.0 {
+                    continue;
+                }
+                rss -= wi * wi * (di + 2.0 * lambda) / (denom * denom);
+                df += di / denom;
+            }
+            let resid_df = nf - 1.0 - df;
+            if resid_df <= 0.0 {
+                return f64::INFINITY;
+            }
+            nf * rss.max(0.0) / (resid_df * resid_df)
+        };
+        const STEPS: usize = 81; // 1e-8 … 1e+2 times the mean eigenvalue, 8 per decade
+        let mut best = (f64::INFINITY, 0.0);
+        for step in 0..STEPS {
+            let lambda = d_mean * 10f64.powf(-8.0 + step as f64 / 8.0);
+            let score = gcv(lambda);
+            if score < best.0 {
+                best = (score, lambda);
+            }
+        }
+        let lambda = best.1.max(d_mean * 1e-8);
+
+        // β_std = V diag(1/(d+λ)) V' X'y, then back to the columns' own units.
+        let coef: Vec<f64> = (0..p).map(|i| w[i] / (d[i] + lambda)).collect();
+        let slopes: Vec<f64> = (0..p)
+            .map(|j| {
+                if !varies[j] {
+                    return 0.0;
+                }
+                let b: f64 = (0..p).map(|i| vectors.get(j, i) * coef[i]).sum();
+                b / scales[j]
+            })
+            .collect();
+        Some(Self {
+            slopes,
+            means,
+            y_mean,
+        })
+    }
+
+    /// Least squares -- the tests' reference for the variance inflation factor.
+    ///
     /// Fits by the normal equations on centred data. A singular system (a
     /// duplicated or constant predictor) is solved with a small ridge, grown
     /// until it factors — the fit stays usable and the duplicated predictors
     /// share the weight. `None` when no ridge makes it factor.
+    #[cfg(test)]
     fn new(target: &[f64], predictors: &[&[f64]], n: usize) -> Option<Self> {
         let p = predictors.len();
         let nf = n as f64;
@@ -574,7 +699,7 @@ pub struct PermutationImportanceFeature {
 /// Result of permutation importance analysis.
 #[derive(Debug, Clone)]
 pub struct PermutationImportanceResult {
-    /// Baseline score (R² before any permutation).
+    /// Baseline score: in-sample R² of the scoring model before any permutation.
     pub baseline_score: f64,
     /// Per-feature results, sorted by importance descending.
     pub features: Vec<PermutationImportanceFeature>,
@@ -583,10 +708,28 @@ pub struct PermutationImportanceResult {
 /// Computes permutation importance for regression features.
 ///
 /// Measures each feature's importance by randomly shuffling it and
-/// measuring the decrease in R² score. Model-agnostic approach using
-/// simple OLS regression as the scoring model.
+/// measuring the decrease in R² score of one fitted model.
 ///
-/// Reference: Breiman (2001). "Random Forests", Machine Learning.
+/// # Scoring model
+///
+/// A linear model with an intercept, fitted once on all features by ridge
+/// regression on standardized features, the penalty chosen by generalized
+/// cross-validation (Golub, Heath & Wahba 1979). The score is the in-sample R²
+/// of that model; an importance is the mean drop of that R² over `n_repeats`
+/// shuffles of one feature, in R² units (not in the units of the target).
+///
+/// The penalty is what keeps collinear features usable: least squares splits
+/// the weight of columns that are combinations of each other (or nearly) into
+/// large coefficients of opposite sign, and shuffling one of them then scores
+/// drops of hundreds with a ranking set by the split. Ridge shares the weight
+/// among such columns, so each of a group of near-duplicates scores a part of
+/// what the group carries -- shuffling one leaves the others in place, as with
+/// any permutation importance. On data with little collinearity the chosen
+/// penalty is small and the scores are those of least squares.
+///
+/// References: Breiman (2001). "Random Forests", Machine Learning; Golub,
+/// Heath & Wahba (1979). "Generalized cross-validation as a method for choosing
+/// a good ridge parameter", Technometrics 21(2).
 ///
 /// # Arguments
 ///
@@ -685,7 +828,7 @@ pub fn permutation_importance(
     // the data that fit scores (Breiman 2001, scikit-learn's definition), so a
     // shuffle changes one predictor's term: O(n) per shuffle instead of a refit.
     let pred_refs: Vec<&[f64]> = features.iter().map(|f| f.as_slice()).collect();
-    let fit = LinearFit::new(target, &pred_refs, n);
+    let fit = LinearFit::ridge_gcv(target, &pred_refs, n);
     let fitted = fit.as_ref().map(|f| f.predict(&pred_refs, n));
     // The in-sample R² of a fit with an intercept is not negative, so there is
     // nothing to floor.
