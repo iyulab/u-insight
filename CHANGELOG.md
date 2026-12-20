@@ -8,6 +8,10 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+### Changed
+
+- Requires u-analytics 0.38 (the side of a CUSUM or EWMA signal); nothing u-insight uses changed.
+
 ## [0.44.0] - 2026-12-20
 
 The .NET client is `UInsight` 0.44.0.
