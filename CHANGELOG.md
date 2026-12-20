@@ -8,6 +8,10 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-20
+
+The .NET client is `UInsight` 0.44.0.
+
 ### Changed
 
 - Requires u-analytics 0.37 (short-run control charts, Hotelling T² charts, a fixed centre for the individuals chart); nothing u-insight uses changed.
