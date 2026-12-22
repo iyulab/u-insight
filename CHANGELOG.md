@@ -11,6 +11,10 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 ### Changed
 
 - Requires u-analytics 0.38 (the side of a CUSUM or EWMA signal); nothing u-insight uses changed.
+- WebAssembly refusals name one place one way, whatever the reason: a setting by its own name (`epsilon`, `distance_threshold`), a
+  place in the data from `data` (`data.temp`). A NaN in a `config` was `config.epsilon`, two settings refused together
+  were `config.distance_threshold` and `config.contamination`, and a non-numeric column entry was `data`; the `column`
+  field is unchanged.
 
 ## [0.44.0] - 2026-12-20
 

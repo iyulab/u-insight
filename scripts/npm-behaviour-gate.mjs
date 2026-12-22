@@ -101,9 +101,18 @@ ok(isRefusal(e, 'unknown_option') && e.parameter === 'linkage' && e.got === 'cen
 e = refusal(() => m.hierarchical(points, { linkage: 'ward' }))
 ok(isRefusal(e, 'missing_option') && Array.isArray(e.expected), `hierarchical: neither stopping rule: ${show(e)}`)
 e = refusal(() => m.hierarchical(points, { linkage: 'ward', n_clusters: 2, distance_threshold: 1 }))
-ok(isRefusal(e, 'invalid_option') && e.parameter === 'config.distance_threshold', `hierarchical: both stopping rules: ${show(e)}`)
+ok(isRefusal(e, 'invalid_option') && e.parameter === 'distance_threshold', `hierarchical: both stopping rules: ${show(e)}`)
 e = refusal(() => m.hierarchical(points, { linkage: 'ward', n_clusters: 2, no_such_option: 1 }))
 ok(isRefusal(e, 'malformed_input'), `hierarchical: an unknown key: ${show(e)}`)
+// The same place has the same name whichever reason refuses it.
+for (const [value, code] of [[NaN, 'value_not_finite'], [null, 'malformed_input']]) {
+  e = refusal(() => m.dbscan(points, { epsilon: value, min_samples: 2 }))
+  ok(isRefusal(e, code) && e.parameter === 'epsilon', `dbscan: epsilon ${value}: ${show(e)}`)
+}
+for (const [value, code] of [[NaN, 'value_not_finite'], ['x', 'malformed_input']]) {
+  e = refusal(() => m.correlation_matrix({ a: [1, 2, 3], b: [1, value, 2] }))
+  ok(isRefusal(e, code) && e.parameter === 'data.b' && e.index === 1, `correlation_matrix: b[1] ${value}: ${show(e)}`)
+}
 
 e = refusal(() => m.dbscan([], { epsilon: 1, min_samples: 2 }))
 ok(isRefusal(e, 'empty_input'), `dbscan: no points: ${show(e)}`)

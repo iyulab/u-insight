@@ -69,6 +69,34 @@ fn js_err(error: impl Into<WireError>) -> JsValue {
     js.into()
 }
 
+/// What an argument is to the request, which decides how a refusal names a
+/// place inside it. Every reason names one place the same way.
+#[derive(Clone, Copy)]
+enum Arg {
+    /// An object whose fields are the request's own: a place is named from the
+    /// field down (`jobs[0].id`).
+    Request(&'static str),
+    /// One part of the request -- an array, a record beside the others: a place
+    /// is named from the argument down (`design[1]`, `reference.m`).
+    Part(&'static str),
+}
+
+impl Arg {
+    fn name(self) -> &'static str {
+        match self {
+            Arg::Request(name) | Arg::Part(name) => name,
+        }
+    }
+
+    /// What the path to a place inside the argument starts from.
+    fn root(self) -> &'static str {
+        match self {
+            Arg::Request(_) => "",
+            Arg::Part(name) => name,
+        }
+    }
+}
+
 /// A NaN or ±Infinity found in a JS argument, and where it sits.
 ///
 /// JSON has no non-finite numbers, so on the way to the wire schema
@@ -76,8 +104,8 @@ fn js_err(error: impl Into<WireError>) -> JsValue {
 /// the wrong type. [`find_non_finite`] looks before that happens, so the
 /// refusal names the real reason and the place.
 struct NonFinite {
-    /// The argument's name, then `.key` and `[i]` steps down to the array or
-    /// field that holds the number.
+    /// Where the number sits: `.key` and `[i]` steps down from [`Arg::root`] to
+    /// the array or field that holds it.
     parameter: String,
     /// The number's position, when it is an array element.
     index: Option<usize>,
@@ -103,6 +131,15 @@ impl NonFinite {
     /// `parameter` and `index` (`null` when the number is not an array element).
     fn fields(&self) -> serde_json::Value {
         serde_json::json!({ "parameter": self.parameter, "index": self.index })
+    }
+}
+
+/// The name of the field `key` of the object at `path`.
+fn field_path(path: &str, key: &str) -> String {
+    if path.is_empty() {
+        key.to_string()
+    } else {
+        format!("{path}.{key}")
     }
 }
 
@@ -143,7 +180,7 @@ fn find_non_finite(value: &JsValue, parameter: &str, allow_nan: bool) -> Option<
     for entry in js_sys::Object::entries(object).iter() {
         let pair: js_sys::Array = wasm_bindgen::JsCast::unchecked_into(entry);
         let key = pair.get(0).as_string().unwrap_or_default();
-        let inner = find_non_finite(&pair.get(1), &format!("{parameter}.{key}"), allow_nan);
+        let inner = find_non_finite(&pair.get(1), &field_path(parameter, &key), allow_nan);
         if inner.is_some() {
             return inner;
         }
@@ -153,8 +190,8 @@ fn find_non_finite(value: &JsValue, parameter: &str, allow_nan: bool) -> Option<
 
 /// Deserialize a native JS value, rejecting JSON strings with an actionable
 /// message and prefixing the offending parameter name to any serde error.
-fn from_js<T: serde::de::DeserializeOwned>(value: JsValue, param: &str) -> Result<T, JsValue> {
-    from_js_with(value, param, false)
+fn from_js<T: serde::de::DeserializeOwned>(value: JsValue, arg: Arg) -> Result<T, JsValue> {
+    from_js_with(value, arg, false)
 }
 
 /// The half of [`from_js`] that enforces the wire schema, apart from the
@@ -162,10 +199,11 @@ fn from_js<T: serde::de::DeserializeOwned>(value: JsValue, param: &str) -> Resul
 /// JS caller does. A refusal names where it stopped: see [`failure_site`].
 fn from_json<T: serde::de::DeserializeOwned>(
     json: serde_json::Value,
-    param: &str,
+    arg: Arg,
 ) -> Result<T, WireError> {
+    let param = arg.name();
     serde_path_to_error::deserialize(json).map_err(|e| {
-        let (parameter, index) = failure_site(param, e.path());
+        let (parameter, index) = failure_site(arg, e.path());
         let mut err =
             WireError::malformed_input(&parameter, format!("{param}: {}: {}", e.path(), e.inner()));
         if let Some(i) = index {
@@ -175,13 +213,13 @@ fn from_json<T: serde::de::DeserializeOwned>(
     })
 }
 
-/// Where in the argument `param` a request stopped deserializing, as the
+/// Where in the argument `arg` a request stopped deserializing, as the
 /// refusal reports it: the field (`design[1]`, `points[0].y`) and, when the
 /// failure sits in an array, its position there -- the same `parameter` /
 /// `index` a number array read element by element reports. Without it a
 /// `null` three levels down was "invalid type: null, expected f64" with no
 /// way to say which row (the gap `read_numbers` closed for bare arrays).
-fn failure_site(param: &str, path: &serde_path_to_error::Path) -> (String, Option<usize>) {
+fn failure_site(arg: Arg, path: &serde_path_to_error::Path) -> (String, Option<usize>) {
     use serde_path_to_error::Segment;
     let segments: Vec<&Segment> = path.iter().collect();
     let index = segments.iter().rev().find_map(|s| match s {
@@ -193,23 +231,19 @@ fn failure_site(param: &str, path: &serde_path_to_error::Path) -> (String, Optio
         Some(Segment::Seq { .. }) => &segments[..segments.len() - 1],
         _ => &segments[..],
     };
-    let mut name = String::new();
+    let mut name = arg.root().to_string();
     for segment in named {
         match segment {
             Segment::Seq { index } => name.push_str(&format!("[{index}]")),
             Segment::Map { key } | Segment::Enum { variant: key } => {
-                if !name.is_empty() {
-                    name.push('.');
-                }
-                name.push_str(key);
+                name = field_path(&name, key);
             }
             Segment::Unknown => name.push_str(".?"),
         }
     }
-    // A top-level array argument (`data[1][2]`) or a failure at the root
-    // (a missing field) is named by the argument itself.
-    if name.is_empty() || name.starts_with('[') {
-        name.insert_str(0, param);
+    // A failure at the root (a missing field) is named by the argument itself.
+    if name.is_empty() {
+        name.push_str(arg.name());
     }
     (name, index)
 }
@@ -219,9 +253,10 @@ fn failure_site(param: &str, path: &serde_path_to_error::Path) -> (String, Optio
 /// refused either way.
 fn from_js_with<T: serde::de::DeserializeOwned>(
     value: JsValue,
-    param: &str,
+    arg: Arg,
     allow_nan: bool,
 ) -> Result<T, JsValue> {
+    let param = arg.name();
     let refuse = |message: String| js_err(WireError::malformed_input(param, message));
     if value.as_string().is_some() {
         return Err(refuse(format!(
@@ -229,7 +264,10 @@ fn from_js_with<T: serde::de::DeserializeOwned>(
              pass the value directly, not JSON.stringify(...)"
         )));
     }
-    if let Some(found) = find_non_finite(&value, param, allow_nan) {
+    if let Some(mut found) = find_non_finite(&value, arg.root(), allow_nan) {
+        if found.parameter.is_empty() {
+            found.parameter.push_str(param);
+        }
         return Err(js_err(WireError::new(
             Code::ValueNotFinite,
             found.message(),
@@ -241,7 +279,7 @@ fn from_js_with<T: serde::de::DeserializeOwned>(
     // through serde_json::Value so the strict wire schema is enforced.
     let json: serde_json::Value =
         serde_wasm_bindgen::from_value(value).map_err(|e| refuse(format!("{param}: {e}")))?;
-    from_json(json, param).map_err(js_err)
+    from_json(json, arg).map_err(js_err)
 }
 
 /// Strict column-extractor for column-major JSON inputs.
@@ -254,7 +292,7 @@ fn extract_numeric_array(value: &serde_json::Value, name: &str) -> Result<Vec<f6
         WireError::new(
             Code::MalformedInput,
             format!("column '{name}' must be a numeric array"),
-            json!({ "parameter": "data", "column": name }),
+            json!({ "parameter": format!("data.{name}"), "column": name }),
         )
     })?;
     arr.iter()
@@ -264,7 +302,7 @@ fn extract_numeric_array(value: &serde_json::Value, name: &str) -> Result<Vec<f6
                 WireError::new(
                     Code::MalformedInput,
                     format!("column '{name}' value {i} is not a number: {v}"),
-                    json!({ "parameter": "data", "column": name, "index": i }),
+                    json!({ "parameter": format!("data.{name}"), "column": name, "index": i }),
                 )
             })
         })
@@ -284,7 +322,7 @@ fn hierarchical_cut(
             "config.distance_threshold cannot be given with config.n_clusters; they are \
              mutually exclusive -- give one"
                 .to_string(),
-            json!({ "parameter": "config.distance_threshold" }),
+            json!({ "parameter": "distance_threshold" }),
         )),
         (Some(k), None) => Ok(HierarchicalConfig::with_k(k)),
         (None, Some(t)) => Ok(HierarchicalConfig::with_threshold(t)),
@@ -575,7 +613,7 @@ pub fn describe(
     use crate::profiling::profile_dataframe;
 
     // NaN is a missing value here, like null; ±Infinity is still refused.
-    let raw: serde_json::Value = from_js_with(data, "data", true)?;
+    let raw: serde_json::Value = from_js_with(data, Arg::Part("data"), true)?;
 
     let df = JsonParser::new().parse_value(&raw).map_err(js_err)?;
 
@@ -835,7 +873,7 @@ fn class_labels(target: &[f64]) -> Result<Vec<usize>, WireError> {
 pub fn correlation_matrix(
     #[wasm_bindgen(unchecked_param_type = "CorrelationInput")] data: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let mut raw: HashMap<String, serde_json::Value> = from_js(data, "data")?;
+    let mut raw: HashMap<String, serde_json::Value> = from_js(data, Arg::Part("data"))?;
 
     let method_str = raw
         .remove("_method")
@@ -920,7 +958,7 @@ pub fn kmeans(
 ) -> Result<JsValue, JsValue> {
     // `kmeans` refuses fewer than one cluster.
     let k = whole(k, "k", 1).map_err(js_err)?;
-    let data: Vec<Vec<f64>> = from_js(data, "data")?;
+    let data: Vec<Vec<f64>> = from_js(data, Arg::Part("data"))?;
 
     use crate::clustering::{kmeans as kmeans_fn, KMeansConfig};
     let config = KMeansConfig::new(k);
@@ -958,10 +996,10 @@ pub fn silhouette(
     k: f64,
 ) -> Result<JsValue, JsValue> {
     let k = whole(k, "k", 0).map_err(js_err)?;
-    let data: Vec<Vec<f64>> = from_js(data, "data")?;
+    let data: Vec<Vec<f64>> = from_js(data, Arg::Part("data"))?;
     // Whole numbers of either sign: a negative label is refused below by the
     // check a label `>= k` is, not as a shape error.
-    let labels: Vec<Whole> = from_js(labels, "labels")?;
+    let labels: Vec<Whole> = from_js(labels, Arg::Part("labels"))?;
 
     if labels.len() != data.len() {
         return Err(js_err(WireError::new(
@@ -1026,8 +1064,8 @@ pub fn pca(
     #[wasm_bindgen(unchecked_param_type = "number[][]")] data: JsValue,
     #[wasm_bindgen(unchecked_param_type = "PcaConfigDto")] config: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let data: Vec<Vec<f64>> = from_js(data, "data")?;
-    let config: PcaConfigDto = from_js(config, "config")?;
+    let data: Vec<Vec<f64>> = from_js(data, Arg::Part("data"))?;
+    let config: PcaConfigDto = from_js(config, Arg::Request("config"))?;
 
     use crate::pca::pca as pca_fn;
     let config = pca_config(&config).map_err(js_err)?;
@@ -1088,8 +1126,8 @@ pub fn dbscan(
     #[wasm_bindgen(unchecked_param_type = "number[][]")] data: JsValue,
     #[wasm_bindgen(unchecked_param_type = "DbscanConfigDto")] config: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let data: Vec<Vec<f64>> = from_js(data, "data")?;
-    let cfg: DbscanConfigDto = from_js(config, "config")?;
+    let data: Vec<Vec<f64>> = from_js(data, Arg::Part("data"))?;
+    let cfg: DbscanConfigDto = from_js(config, Arg::Request("config"))?;
 
     use crate::clustering::{dbscan as dbscan_fn, DbscanConfig};
     // `dbscan` refuses fewer than two samples per core point.
@@ -1183,8 +1221,8 @@ pub fn hierarchical(
     #[wasm_bindgen(unchecked_param_type = "number[][]")] data: JsValue,
     #[wasm_bindgen(unchecked_param_type = "HierarchicalConfigDto")] config: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let data: Vec<Vec<f64>> = from_js(data, "data")?;
-    let cfg: HierarchicalConfigDto = from_js(config, "config")?;
+    let data: Vec<Vec<f64>> = from_js(data, Arg::Part("data"))?;
+    let cfg: HierarchicalConfigDto = from_js(config, Arg::Request("config"))?;
 
     use crate::clustering::hierarchical as hier_fn;
 
@@ -1290,8 +1328,8 @@ pub fn isolation_forest(
     #[wasm_bindgen(unchecked_param_type = "number[][]")] data: JsValue,
     #[wasm_bindgen(unchecked_param_type = "IsolationForestConfigDto")] config: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let data: Vec<Vec<f64>> = from_js(data, "data")?;
-    let cfg: IsolationForestConfigDto = from_js(config, "config")?;
+    let data: Vec<Vec<f64>> = from_js(data, Arg::Part("data"))?;
+    let cfg: IsolationForestConfigDto = from_js(config, Arg::Request("config"))?;
 
     use crate::isolation_forest::{isolation_forest as iforest_fn, IsolationForestConfig};
 
@@ -1361,7 +1399,7 @@ fn lof_cut(
             Code::InvalidOption,
             "config.contamination cannot be given with config.threshold; they are mutually exclusive -- give one"
                 .to_string(),
-            json!({ "parameter": "config.contamination" }),
+            json!({ "parameter": "contamination" }),
         )),
         (Some(t), None) => Ok(LofConfig::default().threshold(t)),
         (None, Some(c)) => Ok(LofConfig::default().contamination(c)),
@@ -1396,8 +1434,8 @@ pub fn lof(
     #[wasm_bindgen(unchecked_param_type = "number[][]")] data: JsValue,
     #[wasm_bindgen(unchecked_param_type = "LofConfigDto")] config: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let data: Vec<Vec<f64>> = from_js(data, "data")?;
-    let cfg: LofConfigDto = from_js(config, "config")?;
+    let data: Vec<Vec<f64>> = from_js(data, Arg::Part("data"))?;
+    let cfg: LofConfigDto = from_js(config, Arg::Request("config"))?;
 
     use crate::lof::lof as lof_fn;
 
@@ -1593,8 +1631,8 @@ pub fn distribution_analysis(
     #[wasm_bindgen(unchecked_param_type = "number[]")] data: JsValue,
     #[wasm_bindgen(unchecked_param_type = "DistributionConfigDto")] config: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let data: Vec<f64> = from_js(data, "data")?;
-    let cfg: DistributionConfigDto = from_js(config, "config")?;
+    let data: Vec<f64> = from_js(data, Arg::Part("data"))?;
+    let cfg: DistributionConfigDto = from_js(config, Arg::Request("config"))?;
 
     use crate::distribution::{distribution_analysis as dist_fn, DistributionConfig};
 
@@ -1738,7 +1776,7 @@ struct RegressionDto {
 pub fn regression(
     #[wasm_bindgen(unchecked_param_type = "RegressionInputDto")] data: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let input: RegressionInputDto = from_js(data, "data")?;
+    let input: RegressionInputDto = from_js(data, Arg::Request("data"))?;
 
     use crate::analysis::regression_analysis;
 
@@ -1882,7 +1920,7 @@ struct FeatureImportanceDto {
 pub fn feature_importance(
     #[wasm_bindgen(unchecked_param_type = "FeatureImportanceInputDto")] data: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let input: FeatureImportanceInputDto = from_js(data, "data")?;
+    let input: FeatureImportanceInputDto = from_js(data, Arg::Request("data"))?;
 
     if input.features.is_empty() {
         return Err(js_err(WireError::empty_input(
@@ -2023,7 +2061,7 @@ struct VifDto {
 pub fn vif_diagnostic(
     #[wasm_bindgen(unchecked_param_type = "VifInput")] data: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let mut raw: HashMap<String, serde_json::Value> = from_js(data, "data")?;
+    let mut raw: HashMap<String, serde_json::Value> = from_js(data, Arg::Part("data"))?;
 
     let threshold = raw
         .remove("_threshold")
@@ -2089,7 +2127,7 @@ struct ConditionNumberDto {
 pub fn condition_number_diagnostic(
     #[wasm_bindgen(unchecked_param_type = "Record<string, number[]>")] data: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let raw: HashMap<String, Vec<f64>> = from_js(data, "data")?;
+    let raw: HashMap<String, Vec<f64>> = from_js(data, Arg::Part("data"))?;
 
     if raw.is_empty() {
         return Err(js_err(WireError::empty_input(
@@ -2164,7 +2202,7 @@ struct UnivariateOutlierDto {
 pub fn detect_univariate_outliers(
     #[wasm_bindgen(unchecked_param_type = "OutlierInputDto")] data: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let req: OutlierInputDto = from_js(data, "data")?;
+    let req: OutlierInputDto = from_js(data, Arg::Request("data"))?;
 
     use crate::profiling::detect_outliers_slice;
     let method = named("method", &req.method, &OUTLIER_METHODS, false).map_err(js_err)?;
@@ -2495,7 +2533,9 @@ mod dto_strictness_tests {
     /// a JS value (a safe integer as an integer, `2.5` as a float).
     #[test]
     fn a_count_field_reads_as_a_whole_number_of_either_sign() {
-        let lof = |v: serde_json::Value| super::from_json::<super::LofConfigDto>(v, "config");
+        let lof = |v: serde_json::Value| {
+            super::from_json::<super::LofConfigDto>(v, super::Arg::Request("config"))
+        };
         assert_eq!(
             lof(json!({ "k": 3 })).expect("integer").k,
             super::Whole(3.0)
@@ -2522,8 +2562,11 @@ mod dto_strictness_tests {
         // Defaults are the counts they were.
         assert_eq!(lof(json!({})).expect("default").k, super::Whole(20.0));
 
-        let pca = super::from_json::<super::PcaConfigDto>(json!({ "n_components": -1 }), "config")
-            .expect("negative reads");
+        let pca = super::from_json::<super::PcaConfigDto>(
+            json!({ "n_components": -1 }),
+            super::Arg::Request("config"),
+        )
+        .expect("negative reads");
         assert_eq!(
             super::pca_config(&pca).expect_err("negative").fields,
             json!({
@@ -2533,7 +2576,9 @@ mod dto_strictness_tests {
                 "got": -1.0,
             })
         );
-        let iforest = |v| super::from_json::<super::IsolationForestConfigDto>(v, "config");
+        let iforest = |v| {
+            super::from_json::<super::IsolationForestConfigDto>(v, super::Arg::Request("config"))
+        };
         let cfg = iforest(json!({ "seed": -1 })).expect("negative reads");
         let seed = cfg.seed.expect("given").seed("seed").expect_err("negative");
         assert_eq!(
@@ -2764,8 +2809,9 @@ mod dto_strictness_tests {
 
     #[test]
     fn a_negative_silhouette_label_is_out_of_range_where_it_sits() {
-        let labels = super::from_json::<Vec<super::Whole>>(json!([0, -1, 1]), "labels")
-            .expect("whole numbers read");
+        let labels =
+            super::from_json::<Vec<super::Whole>>(json!([0, -1, 1]), super::Arg::Part("labels"))
+                .expect("whole numbers read");
         assert_eq!(labels[1], super::Whole(-1.0));
         for (got, index) in [(-1.0, 1), (2.0, 1)] {
             let given = [super::Whole(0.0), super::Whole(got)];
@@ -2787,8 +2833,9 @@ mod dto_strictness_tests {
             super::cluster_labels(&labels[..1], 1).expect("valid"),
             vec![0]
         );
-        let err = super::from_json::<Vec<super::Whole>>(json!([0, 1.5]), "labels")
-            .expect_err("a fraction");
+        let err =
+            super::from_json::<Vec<super::Whole>>(json!([0, 1.5]), super::Arg::Part("labels"))
+                .expect_err("a fraction");
         assert_eq!(
             (err.code(), &err.fields["parameter"], &err.fields["index"]),
             ("malformed_input", &json!("labels"), &json!(1))
@@ -2806,7 +2853,7 @@ mod path_tests {
         let err = super::extract_numeric_array(&serde_json::json!([1.0, 2.0, "x", 4.0]), "temp")
             .expect_err("a string is not a number");
         assert_eq!(err.fields["code"], "malformed_input");
-        assert_eq!(err.fields["parameter"], "data");
+        assert_eq!(err.fields["parameter"], "data.temp");
         assert_eq!(err.fields["column"], "temp");
         assert_eq!(err.fields["index"], 2);
     }
@@ -2838,7 +2885,7 @@ mod path_tests {
     fn lof_takes_a_threshold_or_a_contamination_not_both() {
         let both = super::lof_cut(Some(1.5), Some(0.1)).expect_err("both given");
         assert_eq!(both.fields["code"], "invalid_option");
-        assert_eq!(both.fields["parameter"], "config.contamination");
+        assert_eq!(both.fields["parameter"], "contamination");
         assert_eq!(
             super::lof_cut(Some(2.0), None)
                 .expect("threshold")
@@ -2859,7 +2906,7 @@ mod path_tests {
     fn conflicting_cut_options_name_the_one_at_fault() {
         let both = super::hierarchical_cut(Some(3), Some(2.5)).expect_err("both given");
         assert_eq!(both.fields["code"], "invalid_option");
-        assert_eq!(both.fields["parameter"], "config.distance_threshold");
+        assert_eq!(both.fields["parameter"], "distance_threshold");
         let neither = super::hierarchical_cut(None, None).expect_err("neither given");
         assert_eq!(neither.fields["code"], "missing_option");
         assert!(super::hierarchical_cut(Some(3), None).is_ok());
@@ -2869,7 +2916,7 @@ mod path_tests {
     fn a_bad_cell_is_refused_at_its_row() {
         let err = super::from_json::<Vec<Vec<f64>>>(
             serde_json::json!([[1.0, 2.0], [3.0, 4.0], [5.0, null]]),
-            "data",
+            super::Arg::Part("data"),
         )
         .expect_err("null is not a number");
         assert_eq!(err.fields["code"], "malformed_input");
