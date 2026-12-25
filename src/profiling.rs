@@ -315,7 +315,7 @@ fn profile_boolean(values: &[bool], validity: &crate::dataframe::ValidityBitmap)
     }
 
     let valid_count = true_count + false_count;
-    let true_ratio = (valid_count > 0).then(|| true_count as f64 / valid_count as f64);
+    let true_ratio = (valid_count > 0).then_some(true_count as f64 / valid_count as f64);
 
     BooleanProfile {
         valid_count,
@@ -356,7 +356,7 @@ fn profile_categorical(
         .collect();
 
     let mode_count = freq_vec.first().map_or(0, |&(_, c)| c);
-    let mode_ratio = (valid_count > 0).then(|| mode_count as f64 / valid_count as f64);
+    let mode_ratio = (valid_count > 0).then_some(mode_count as f64 / valid_count as f64);
 
     let is_constant = distinct_count <= 1;
 
