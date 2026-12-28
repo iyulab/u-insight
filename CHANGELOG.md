@@ -12,6 +12,17 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 - The NuGet and npm packages carry `LICENSE` and `THIRD-PARTY-NOTICES`: the crates compiled into the native libraries
   and the WebAssembly module, with their licence texts, taken from the build being packed.
+- .NET: `GapStatResult.KValues`, the K each gap and standard error belongs to.
+
+### Fixed
+
+- .NET: the per-row flags of `IsolationForest`, `Lof` and `Mahalanobis` (`Anomalies`) stood at the wrong rows. The library writes a
+  32-bit integer per row and the client read one byte per row, so only every fourth element could be set, with the flag of the row a quarter
+  as far down. Outliers in rows 6, 21 and 39 of 40 came back as row 24. The scores, distances, thresholds and counts were right;
+  so were the flags from Rust, the C interface and WebAssembly. All earlier versions of the .NET client are affected.
+- .NET: `GapStatistic` returned the first half of an array of (K, value) pairs as `GapValues` and `StdErrors`, so K stood between the values and
+  the upper half of the K tested was missing. Both now hold one value for each K. `BestK` was right.
+- .NET: the arrays of these four methods are released with the length and type they were allocated with.
 
 ### Changed
 

@@ -189,8 +189,41 @@ public class ClientTests : IDisposable
         var result = _client.GapStatistic(data, kMin: 1, kMax: 4, nRefs: 5, seed: 42);
 
         Assert.True(result.BestK >= 1 && result.BestK <= 4);
-        Assert.True(result.GapValues.Length > 0);
-        Assert.Equal(result.GapValues.Length, result.StdErrors.Length);
+        Assert.Equal([1u, 2u, 3u, 4u], result.KValues);
+        Assert.Equal(4, result.GapValues.Length);
+        Assert.Equal(4, result.StdErrors.Length);
+        Assert.Equal(RuleOfTibshirani(result), result.BestK);
+    }
+
+    // The values are those of the K they stand beside: the K the rule picks from them is the K reported.
+    [Fact]
+    public void GapStatistic_ValuesAreThoseOfTheirK()
+    {
+        var random = new Random(7);
+        var data = new double[90, 2];
+        for (int i = 0; i < 90; i++)
+        {
+            data[i, 0] = 20 * (i % 3) + random.NextDouble();
+            data[i, 1] = 20 * (i % 3 == 1 ? 1 : 0) + random.NextDouble();
+        }
+
+        var result = _client.GapStatistic(data, kMin: 2, kMax: 7, nRefs: 10, seed: 42);
+
+        Assert.Equal([2u, 3u, 4u, 5u, 6u, 7u], result.KValues);
+        Assert.Equal(6, result.GapValues.Length);
+        Assert.Equal(3u, result.BestK);
+        Assert.Equal(RuleOfTibshirani(result), result.BestK);
+        Assert.True(result.GapValues[1] > result.GapValues[0]);
+        Assert.All(result.StdErrors, s => Assert.InRange(s, 0, 1));
+    }
+
+    /// <summary>The smallest K with Gap(K) >= Gap(K+1) - s(K+1), else the largest.</summary>
+    private static uint RuleOfTibshirani(GapStatResult r)
+    {
+        for (int i = 0; i + 1 < r.KValues.Length; i++)
+            if (r.GapValues[i] >= r.GapValues[i + 1] - r.StdErrors[i + 1])
+                return r.KValues[i];
+        return r.KValues[^1];
     }
 
     // ── PCA ──
@@ -213,6 +246,45 @@ public class ClientTests : IDisposable
     }
 
     // ── Anomaly Detection ──
+
+    // 40 rows on a small grid, the outliers at rows 6, 21 and 39: none at a multiple of four, one at the end.
+    private static readonly int[] OutlierRows = [6, 21, 39];
+
+    private static double[,] RowsWithOutliers()
+    {
+        var data = new double[40, 2];
+        for (int i = 0; i < 40; i++)
+        {
+            data[i, 0] = i % 7 + 0.01 * i;
+            data[i, 1] = i % 5 - 0.01 * i;
+        }
+        data[6, 0] = 90; data[6, 1] = -80;
+        data[21, 0] = -85; data[21, 1] = -95;
+        data[39, 0] = 10; data[39, 1] = 120;
+        return data;
+    }
+
+    private static int[] Flagged(byte[] flags) =>
+        Enumerable.Range(0, flags.Length).Where(i => flags[i] != 0).ToArray();
+
+    [Fact]
+    public void AnomalyFlags_StandAtTheRowsWhoseScoreIsPastTheThreshold()
+    {
+        var data = RowsWithOutliers();
+
+        var forest = _client.IsolationForest(data, nEstimators: 100, contamination: 0.075, seed: 42);
+        Assert.Equal(OutlierRows, Flagged(forest.Anomalies));
+        Assert.Equal((uint)OutlierRows.Length, forest.AnomalyCount);
+
+        var lof = _client.Lof(data, k: 10, threshold: 3);
+        Assert.Equal(OutlierRows, Flagged(lof.Anomalies));
+        Assert.Equal(Enumerable.Range(0, 40).Where(i => lof.Scores[i] > lof.Threshold), Flagged(lof.Anomalies));
+        Assert.Equal((uint)OutlierRows.Length, lof.AnomalyCount);
+
+        var mahalanobis = _client.Mahalanobis(data, quantile: 0.975);
+        Assert.Equal(OutlierRows, Flagged(mahalanobis.Anomalies));
+        Assert.Equal((uint)OutlierRows.Length, mahalanobis.OutlierCount);
+    }
 
     [Fact]
     public void IsolationForest_DetectsOutlier()

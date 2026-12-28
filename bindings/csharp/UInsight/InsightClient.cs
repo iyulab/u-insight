@@ -306,19 +306,24 @@ public sealed class InsightClient : IDisposable
             }
         }
 
+        // Both arrays are (K, value) pairs, so each is twice as long as the number of K.
+        var length = native.NValues * 2;
         try
         {
+            var gaps = CopyF64Array(native.GapValues, length);
+            var errors = CopyF64Array(native.StdErrors, length);
             return new GapStatResult
             {
                 BestK = native.BestK,
-                GapValues = CopyF64Array(native.GapValues, native.NValues),
-                StdErrors = CopyF64Array(native.StdErrors, native.NValues)
+                KValues = Array.ConvertAll(EveryOther(gaps, 0), k => (uint)k),
+                GapValues = EveryOther(gaps, 1),
+                StdErrors = EveryOther(errors, 1)
             };
         }
         finally
         {
-            Native.insight_free_f64_array(native.GapValues, native.NValues);
-            Native.insight_free_f64_array(native.StdErrors, native.NValues);
+            Native.insight_free_f64_array(native.GapValues, length);
+            Native.insight_free_f64_array(native.StdErrors, length);
         }
     }
 
@@ -447,7 +452,7 @@ public sealed class InsightClient : IDisposable
             return new AnomalyResult
             {
                 Scores = CopyF64Array(native.Scores, native.N),
-                Anomalies = CopyByteArray(native.Anomalies, native.N),
+                Anomalies = CopyFlags(native.Anomalies, native.N),
                 AnomalyCount = native.AnomalyCount,
                 Threshold = native.Threshold
             };
@@ -455,7 +460,7 @@ public sealed class InsightClient : IDisposable
         finally
         {
             Native.insight_free_f64_array(native.Scores, native.N);
-            Native.insight_free_f64_array(native.Anomalies, native.N);
+            Native.insight_free_i32_array(native.Anomalies, native.N);
         }
     }
 
@@ -481,7 +486,7 @@ public sealed class InsightClient : IDisposable
             return new AnomalyResult
             {
                 Scores = CopyF64Array(native.Scores, native.N),
-                Anomalies = CopyByteArray(native.Anomalies, native.N),
+                Anomalies = CopyFlags(native.Anomalies, native.N),
                 AnomalyCount = native.AnomalyCount,
                 Threshold = native.Threshold
             };
@@ -489,7 +494,7 @@ public sealed class InsightClient : IDisposable
         finally
         {
             Native.insight_free_f64_array(native.Scores, native.N);
-            Native.insight_free_f64_array(native.Anomalies, native.N);
+            Native.insight_free_i32_array(native.Anomalies, native.N);
         }
     }
 
@@ -526,7 +531,7 @@ public sealed class InsightClient : IDisposable
             return new MahalanobisResult
             {
                 Distances = CopyF64Array(native.Distances, native.N),
-                Anomalies = CopyByteArray(native.Anomalies, native.N),
+                Anomalies = CopyFlags(native.Anomalies, native.N),
                 Threshold = native.Threshold,
                 OutlierCount = native.OutlierCount
             };
@@ -534,7 +539,7 @@ public sealed class InsightClient : IDisposable
         finally
         {
             Native.insight_free_f64_array(native.Distances, native.N);
-            Native.insight_free_f64_array(native.Anomalies, native.N);
+            Native.insight_free_i32_array(native.Anomalies, native.N);
         }
     }
 
@@ -886,11 +891,16 @@ public sealed class InsightClient : IDisposable
         return result;
     }
 
-    private static byte[] CopyByteArray(IntPtr ptr, uint count)
+    /// <summary>One flag per row. The library writes each as a 32-bit integer.</summary>
+    private static byte[] CopyFlags(IntPtr ptr, uint count) =>
+        Array.ConvertAll(CopyI32Array(ptr, count), flag => (byte)(flag != 0 ? 1 : 0));
+
+    /// <summary>The elements of an array of pairs that stand first (0) or second (1) in their pair.</summary>
+    private static double[] EveryOther(double[] pairs, int first)
     {
-        var result = new byte[count];
-        if (count > 0 && ptr != IntPtr.Zero)
-            Marshal.Copy(ptr, result, 0, (int)count);
+        var result = new double[pairs.Length / 2];
+        for (int i = 0; i < result.Length; i++)
+            result[i] = pairs[2 * i + first];
         return result;
     }
 
@@ -1038,9 +1048,11 @@ public class GapStatResult
 {
     /// <summary>Best K found.</summary>
     public uint BestK { get; init; }
-    /// <summary>Gap values for each K tested.</summary>
+    /// <summary>The K tested, in increasing order.</summary>
+    public uint[] KValues { get; init; } = [];
+    /// <summary>The gap of each K in <see cref="KValues"/>.</summary>
     public double[] GapValues { get; init; } = [];
-    /// <summary>Standard errors for each K tested.</summary>
+    /// <summary>The standard error of each K in <see cref="KValues"/>.</summary>
     public double[] StdErrors { get; init; } = [];
 }
 
