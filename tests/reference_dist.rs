@@ -21,7 +21,10 @@ const X: [f64; 60] = [
 ];
 const SW: [f64; 2] = [0.7506717890231014, 9.635314474441058e-09];
 const JB: [f64; 2] = [263.0541590614798, 7.559884126676098e-58];
-const KS: [f64; 2] = [0.16108290684632587, 0.07924652308762337];
+// statsmodels 0.15.0 `lilliefors(X, pvalmethod="approx")`: the mean and the deviation are
+// fitted to the sample, so the p-value for known parameters (0.079) does not apply.
+// 200 of 400,000 simulated normal samples of this size reach the statistic (0.0005).
+const KS: [f64; 2] = [0.16108290684632587, 0.0005166874627617887];
 const AD: [f64; 2] = [3.267268321006469, 2.7746636208973765e-08];
 const FIT_NORMAL: [f64; 3] = [4.9676419, 3.698523450878232, -163.61233235256515];
 const FIT_EXPONENTIAL: [f64; 2] = [0.20130275493489172, -156.1767156427646];
@@ -61,7 +64,7 @@ fn close(got: f64, want: f64, rel: f64, what: &str) {
 }
 
 #[test]
-fn normality_tests_match_scipy() {
+fn normality_tests_match_scipy_and_statsmodels() {
     let sw = shapiro_wilk(&X).unwrap();
     close(sw.statistic, SW[0], 1e-6, "Shapiro-Wilk W");
     close(sw.p_value, SW[1], 1e-3, "Shapiro-Wilk p");
@@ -70,7 +73,7 @@ fn normality_tests_match_scipy() {
     close(jb.p_value, JB[1], 1e-7, "Jarque-Bera p");
     let (ks, ks_p) = ks_test(&X).unwrap();
     close(ks, KS[0], 1e-9, "KS D");
-    close(ks_p, KS[1], 1e-2, "KS p"); // finite-n corrected approximation vs SciPy exact
+    close(ks_p, KS[1], 1e-9, "KS p");
     let ad = anderson_darling(&X).unwrap();
     // reported as the small-sample adjusted A*^2 = A^2 (1 + 0.75/n + 2.25/n^2)
     let n = X.len() as f64;

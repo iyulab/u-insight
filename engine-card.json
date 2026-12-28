@@ -507,12 +507,12 @@
         "status": "partial",
         "checks": [
           {
-            "claim": "The Shapiro-Wilk, Jarque-Bera, Kolmogorov-Smirnov and Anderson-Darling statistics and p-values equal SciPy's (Anderson-Darling is reported as the small-sample adjusted A*^2 with the D'Agostino-Stephens p-value).",
+            "claim": "The Shapiro-Wilk, Jarque-Bera, Kolmogorov-Smirnov and Anderson-Darling statistics and p-values equal those of SciPy, and of statsmodels for the Kolmogorov-Smirnov p-value (Anderson-Darling is reported as the small-sample adjusted A*^2 with the D'Agostino-Stephens p-value).",
             "reference_kind": "reference_implementation",
-            "reference": "SciPy 1.17.1 shapiro, jarque_bera, kstest, anderson",
+            "reference": "SciPy 1.17.1 shapiro, jarque_bera, kstest, anderson; statsmodels 0.15.0 lilliefors",
             "method": "tests a seeded gamma draw of 57 values with three planted extremes (n = 60), rounded to six places",
-            "tolerance": "1e-9 (relative) statistics; 1e-3 to 1e-7 p-values; KS p within 1 %",
-            "test": "tests/reference_dist.rs::normality_tests_match_scipy"
+            "tolerance": "1e-9 (relative) statistics; 1e-3 to 1e-9 p-values",
+            "test": "tests/reference_dist.rs::normality_tests_match_scipy_and_statsmodels"
           },
           {
             "claim": "The maximum-likelihood fits of the normal, exponential and log-normal distributions equal SciPy's, and the Weibull and gamma fits reach SciPy's parameters and a log-likelihood at least as high.",
@@ -524,7 +524,7 @@
           }
         ],
         "limits": [
-          "The Kolmogorov-Smirnov p-value is a finite-sample corrected Kolmogorov approximation (within 1 % of SciPy's exact value at n = 60) and treats the sample mean and standard deviation as known, as SciPy does; a Lilliefors table is not used.",
+          "The Kolmogorov-Smirnov p-value is Lilliefors', for a mean and a standard deviation fitted to the sample: the Dallal-Wilkinson formula up to 0.1 and Stephens' polynomials above. The comparison with a library covers the first range only.",
           "ECDF, histogram and Q-Q plot values, the AIC/BIC ranking and the Grubbs test are covered by unit tests, not compared with a library."
         ]
       },
