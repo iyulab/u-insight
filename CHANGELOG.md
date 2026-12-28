@@ -8,6 +8,11 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+### Added
+
+- The NuGet and npm packages carry `LICENSE` and `THIRD-PARTY-NOTICES`: the crates compiled into the native libraries
+  and the WebAssembly module, with their licence texts, taken from the build being packed.
+
 ### Changed
 
 - Requires u-analytics 0.39 (Kaplan-Meier survival, overdispersion in short-run charts); nothing u-insight uses changed.

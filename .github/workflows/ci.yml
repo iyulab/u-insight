@@ -212,6 +212,10 @@ jobs:
       # build fails on any trim or AOT analyzer warning.
       - name: Build the native library
         run: cargo build
+      # A crate whose licence is not accepted, or not given, fails here rather than
+      # in the publishing workflow.
+      - name: Third-party notices can be written
+        run: python3 scripts/third_party_notices.py --targets-from .github/workflows/nuget-release.yml --output bindings/csharp/UInsight/THIRD-PARTY-NOTICES
       - name: Client tests (struct layouts against the header, every method)
         run: dotnet test bindings/csharp/UInsight.Tests/UInsight.Tests.csproj
 

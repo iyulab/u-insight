@@ -6,6 +6,7 @@ bin/
 obj/
 nupkg/
 bindings/csharp/UInsight/runtimes/
+bindings/csharp/UInsight/THIRD-PARTY-NOTICES
 
 # Local
 dev-docs/

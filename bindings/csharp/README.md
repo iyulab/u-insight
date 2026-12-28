@@ -145,4 +145,5 @@ The package carries the native library for `win-x64`, `linux-x64` and `linux-arm
 
 ## License
 
-MIT License - see [LICENSE](../../LICENSE) for details.
+MIT. The notices of the Rust crates compiled into the native libraries are in the
+package's `THIRD-PARTY-NOTICES`.
