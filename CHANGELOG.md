@@ -8,6 +8,10 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-29
+
+The .NET client is `UInsight` 0.46.0.
+
 ### Fixed
 
 - The p-value of the Kolmogorov-Smirnov normality test (`ks_test`, `ks_p_value`, .NET `KsPValue`) is that of the Lilliefors test, which fits
