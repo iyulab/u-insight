@@ -527,7 +527,7 @@ pub fn qq_plot(data: &[f64]) -> Option<QQPlotResult> {
     })
 }
 
-/// Runs the Kolmogorov-Smirnov normality test.
+/// Runs the Kolmogorov-Smirnov normality test, with the p-value of Lilliefors for a mean and a standard deviation fitted to the data.
 ///
 /// Returns `None` if fewer than 5 observations, non-finite values, or zero variance.
 ///
@@ -1323,5 +1323,28 @@ mod tests {
         // Same statistic, different critical values
         assert!((lenient.statistic - strict.statistic).abs() < 1e-10);
         assert!(strict.critical_value >= lenient.critical_value);
+    }
+
+    // u-analytics 0.39 raised the times to the shape as they were and gave no Weibull fit here.
+    #[test]
+    fn best_fit_tries_weibull_on_a_narrow_sample_of_large_values() {
+        let data = [1000.2, 999.8, 1000.1, 1000.4, 999.9, 1000.0, 1000.3];
+        let names: Vec<String> = fit_distributions(&data)
+            .iter()
+            .map(|f| format!("{:?}", f.distribution))
+            .collect();
+        assert!(names.iter().any(|n| n.contains("Weibull")), "{names:?}");
+    }
+
+    // The mean and the standard deviation come from the data. With the p-value for
+    // parameters known beforehand this skewed sample was not rejected.
+    #[test]
+    fn ks_p_value_accounts_for_the_fitted_parameters() {
+        let data: Vec<f64> = (1..=60)
+            .map(|i| -(1.0 - (i as f64 - 0.5) / 60.0).ln())
+            .collect();
+        let (statistic, p) = ks_test(&data).expect("enough data");
+        assert!(statistic < 0.175, "{statistic}"); // the critical value for known parameters
+        assert!(p < 0.01, "{p}");
     }
 }

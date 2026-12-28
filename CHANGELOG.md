@@ -8,6 +8,18 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+### Fixed
+
+- The p-value of the Kolmogorov-Smirnov normality test (`ks_test`, `ks_p_value`, .NET `KsPValue`) is that of the Lilliefors test, which fits
+  the mean and the standard deviation to the data as this test does. The former one was for parameters known beforehand: normal data were
+  almost never rejected by it, and data that are not were rejected too seldom. The statistic is the same. `is_normal` can change, since it asks that no test rejects.
+- `fit_distributions` and the fits of the distribution report include the Weibull distribution whatever the unit of the data; a narrow sample of large
+  values had none.
+
+### Changed
+
+- Requires u-analytics 0.40.
+
 ## [0.45.0] - 2026-12-29
 
 The .NET client is `UInsight` 0.45.0.
