@@ -8,6 +8,10 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+## [0.46.1] - 2026-12-30
+
+The .NET client is `UInsight` 0.46.1.
+
 ### Fixed
 
 - `gap_statistic` (`insight_gap_statistic`, .NET `GapStatistic`) found clusters in data that have none as soon as columns were correlated: at a
