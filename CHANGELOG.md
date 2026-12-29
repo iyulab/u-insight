@@ -8,6 +8,14 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+### Fixed
+
+- `gap_statistic` (`insight_gap_statistic`, .NET `GapStatistic`) found clusters in data that have none as soon as columns were correlated: at a
+  correlation of 0.5 nearly every sample gave K = 2, near 1 up to 10. The reference data are now drawn over the box along the
+  principal components of the data instead of the box along the columns (the second choice of Tibshirani, Walther & Hastie, and the default of R's
+  `clusGap`), so `best_k` is 1 there. `gap_values` and `std_errors` change for all data. Data on a curve, such as a ring, can still be split.
+- `gap_statistic` gave an answer that depended on the unit of the data when they were a few values repeated exactly.
+
 ## [0.46.0] - 2026-12-29
 
 The .NET client is `UInsight` 0.46.0.
