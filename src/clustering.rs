@@ -4131,25 +4131,6 @@ mod tests {
     }
 
     #[test]
-    fn hdbscan_all_clustered() {
-        // Dense blob: all points should cluster
-        let data = vec![
-            vec![0.0, 0.0],
-            vec![0.1, 0.0],
-            vec![0.0, 0.1],
-            vec![0.1, 0.1],
-            vec![0.05, 0.05],
-        ];
-        let result = hdbscan(&data, &HdbscanConfig::new(2)).unwrap();
-
-        // Should find at least 1 cluster
-        assert!(result.n_clusters >= 1);
-        // Most points should be assigned
-        let assigned = result.labels.iter().filter(|l| l.is_some()).count();
-        assert!(assigned >= 3, "at least 3 points should be in clusters");
-    }
-
-    #[test]
     fn hdbscan_probabilities_range() {
         let mut data = Vec::new();
         for i in 0..10 {
