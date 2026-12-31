@@ -47,6 +47,7 @@
       "summary": "A profile of each column of a column-major dataset whose columns may mix numbers, strings, booleans and nulls: its data type (numeric, boolean, categorical or text) and the statistics of that type -- for a numeric column count, missing values, extremes, mean, median, spread and shape; a statistic the data does not define is absent.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/describe.input",
+        "arguments": ["data"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -95,6 +96,7 @@
       "summary": "The Pearson, Spearman or Kendall correlation matrix of numeric columns, and, with their p-values, the pairs whose correlation is above 0.7 in absolute value; every column needs at least 3 values.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/correlation_matrix.input",
+        "arguments": ["data"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -143,6 +145,7 @@
       "summary": "k-means clustering of row-major points with k-means++ initialisation and restarts from a fixed seed: labels numbered by first appearance, centroids, within-cluster sum of squares, iterations and cluster sizes.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/kmeans.input",
+        "arguments": ["data", "k"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -191,6 +194,7 @@
       "summary": "Silhouette scores of a given clustering: the mean over points with a defined silhouette and each point's own (0 for a point alone in its cluster).",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/silhouette.input",
+        "arguments": ["data", "labels", "k"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -240,6 +244,7 @@
       "summary": "Principal component analysis of row-major data, optionally on standardized columns: eigenvalues, explained variance ratios, loadings and the scores of each row.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/pca.input",
+        "arguments": ["data", "config"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -288,6 +293,7 @@
       "summary": "DBSCAN density clustering of row-major points for a radius epsilon and min_samples: labels (noise apart), cluster count and sizes, noise count and core points.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/dbscan.input",
+        "arguments": ["data", "config"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -336,6 +342,7 @@
       "summary": "Agglomerative clustering of row-major points by single, complete, average or Ward linkage, cut at a cluster count or a distance threshold: the merge sequence and the labels.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/hierarchical.input",
+        "arguments": ["data", "config"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -384,6 +391,7 @@
       "summary": "Isolation forest anomaly scores of row-major points, and the anomalies above the threshold an expected contamination sets; seeded, 42 when no seed is given.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/isolation_forest.input",
+        "arguments": ["data", "config"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -432,6 +440,7 @@
       "summary": "Local outlier factor scores of row-major points for k neighbours, and the anomalies above a score threshold or an expected contamination.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/lof.input",
+        "arguments": ["data", "config"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -480,6 +489,7 @@
       "summary": "The distribution of a numeric sample: ECDF, histogram (by Sturges, Scott, Freedman-Diaconis or a fixed bin count), normal Q-Q points, normality tests (Kolmogorov-Smirnov, Jarque-Bera, Shapiro-Wilk, Anderson-Darling, each omitted with a reason when the sample is outside its range) and optionally fitted distributions.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/distribution_analysis.input",
+        "arguments": ["data", "config"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -537,6 +547,7 @@
       "summary": "Ordinary least squares regression of a target on named predictor columns: coefficients with p-values, R^2 and adjusted R^2, the F test p-value, VIF of each predictor, fitted values and residuals.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/regression.input",
+        "arguments": ["data"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -585,6 +596,7 @@
       "summary": "The importance of named feature columns for a target by permutation (regression target, seeded), ANOVA F test or mutual information (class target).",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/feature_importance.input",
+        "arguments": ["data"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -633,6 +645,7 @@
       "summary": "The variance inflation factor of each numeric column, and the columns above a threshold (default 10).",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/vif_diagnostic.input",
+        "arguments": ["data"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -681,6 +694,7 @@
       "summary": "The 2-norm condition number of the sample covariance matrix of numeric columns (above 30 indicates multicollinearity, Belsley 1991); Infinity for a numerically singular matrix.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/condition_number_diagnostic.input",
+        "arguments": ["data"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
@@ -729,6 +743,7 @@
       "summary": "Outliers of a numeric sample by the IQR (Tukey) fences, z-score, modified z-score or Hampel rule: the indices, scores, count, share and the fences used.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/detect_univariate_outliers.input",
+        "arguments": ["data"],
         "freshness_test": "src/wasm.rs::engine_card_tests::the_schemas_are_generated_from_the_binding_types"
       },
       "output": {
