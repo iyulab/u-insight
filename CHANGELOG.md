@@ -8,6 +8,10 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+## [0.46.2] - 2026-12-31
+
+The .NET client is `UInsight` 0.46.2.
+
 ### Fixed
 
 - `hdbscan` (`insight_hdbscan`, .NET `Hdbscan`) chose the wrong clusters: too many small ones and too much noise on data whose groups differ in
