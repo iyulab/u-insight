@@ -1450,7 +1450,8 @@ pub struct HdbscanResult {
     /// Cluster labels (0-based), numbered by first appearance. `None` means
     /// noise/outlier.
     pub labels: Vec<Option<usize>>,
-    /// Membership probability for each point (0.0–1.0).
+    /// Membership probability for each point (0.0–1.0): the density at which it
+    /// leaves its cluster over the highest density the cluster reaches.
     /// Noise points have probability 0.0.
     pub probabilities: Vec<f64>,
     /// Number of clusters found (excluding noise).
@@ -1471,6 +1472,9 @@ pub struct HdbscanResult {
 /// 4. Build single-linkage dendrogram from MST.
 /// 5. Condense the hierarchy using `min_cluster_size`.
 /// 6. Extract clusters using Excess of Mass (EOM) stability.
+///
+/// The whole data set is not a candidate for a cluster: data in a single dense
+/// group come back as noise, as in the paper and in scikit-learn.
 ///
 /// # Complexity
 ///
@@ -1550,19 +1554,6 @@ pub fn hdbscan(data: &[Vec<f64>], config: &HdbscanConfig) -> Result<HdbscanResul
                 });
             }
         }
-    }
-
-    // No cluster can reach min_cluster_size: every point is noise. (The
-    // extraction below would otherwise select the whole data set as one
-    // cluster smaller than the minimum.)
-    if n < min_cluster_size {
-        return Ok(HdbscanResult {
-            labels: vec![None; n],
-            probabilities: vec![0.0; n],
-            n_clusters: 0,
-            noise_count: n,
-            cluster_sizes: Vec::new(),
-        });
     }
 
     let mst_edges = mutual_reachability_mst(data, min_samples);
@@ -1800,47 +1791,19 @@ fn condense_tree(
                 // Right is too small: points fall out, left continues as parent
                 relabel[left] = relabel[node];
                 // Record falling-out points from right subtree
-                add_falling_points(
-                    &mut condensed,
-                    right,
-                    &children,
-                    &node_dist,
-                    relabel[node],
-                    n,
-                );
+                add_falling_points(&mut condensed, right, &children, relabel[node], lambda, n);
                 stack.push(left);
             }
             (false, true) => {
                 // Left is too small: points fall out, right continues as parent
                 relabel[right] = relabel[node];
-                add_falling_points(
-                    &mut condensed,
-                    left,
-                    &children,
-                    &node_dist,
-                    relabel[node],
-                    n,
-                );
+                add_falling_points(&mut condensed, left, &children, relabel[node], lambda, n);
                 stack.push(right);
             }
             (false, false) => {
                 // Both too small: all points fall out
-                add_falling_points(
-                    &mut condensed,
-                    left,
-                    &children,
-                    &node_dist,
-                    relabel[node],
-                    n,
-                );
-                add_falling_points(
-                    &mut condensed,
-                    right,
-                    &children,
-                    &node_dist,
-                    relabel[node],
-                    n,
-                );
+                add_falling_points(&mut condensed, left, &children, relabel[node], lambda, n);
+                add_falling_points(&mut condensed, right, &children, relabel[node], lambda, n);
             }
         }
     }
@@ -1848,245 +1811,93 @@ fn condense_tree(
     condensed
 }
 
-/// Recursively add "falling out" points from a subtree to the condensed tree.
+/// Records every point below `node` as leaving `parent_cluster` at `lambda`,
+/// the density of the split that cut the subtree off: a side smaller than
+/// `min_cluster_size` is points falling out, not a cluster, whatever densities
+/// it splits at further down.
 fn add_falling_points(
     condensed: &mut Vec<CondensedNode>,
     node: usize,
     children: &[Vec<usize>],
-    node_dist: &[f64],
     parent_cluster: usize,
+    lambda: f64,
     n: usize,
 ) {
-    if node < n {
-        // Leaf: single point falls out at parent's lambda
-        condensed.push(CondensedNode {
-            parent: parent_cluster,
-            child: node, // point index
-            lambda_val: if node_dist.get(node).copied().unwrap_or(0.0) > 1e-300 {
-                1.0 / node_dist[node]
-            } else {
-                1e300
-            },
-            child_size: 1,
-        });
-    } else {
-        // Internal node: recurse into children
-        let lambda = if node_dist[node] > 1e-300 {
-            1.0 / node_dist[node]
+    let mut stack = vec![node];
+    while let Some(nd) = stack.pop() {
+        if nd < n {
+            condensed.push(CondensedNode {
+                parent: parent_cluster,
+                child: nd,
+                lambda_val: lambda,
+                child_size: 1,
+            });
         } else {
-            1e300
-        };
-        // Add all leaves with their falling-out lambda
-        let mut leaf_stack = vec![node];
-        while let Some(nd) = leaf_stack.pop() {
-            if nd < n {
-                condensed.push(CondensedNode {
-                    parent: parent_cluster,
-                    child: nd,
-                    lambda_val: lambda,
-                    child_size: 1,
-                });
-            } else if !children[nd].is_empty() {
-                for &ch in &children[nd] {
-                    leaf_stack.push(ch);
-                }
-            }
+            stack.extend(&children[nd]);
         }
     }
 }
 
-/// Extract clusters from condensed tree using Excess of Mass (EOM).
+/// Extracts the clusters of the condensed tree by Excess of Mass.
+///
+/// The stability of a cluster is `Σ (λ_leave(x) − λ_birth)` over **all** its
+/// points: `λ_birth` is the density at which the cluster splits off its parent
+/// (0 for the root), and a point leaves when it falls out or when the cluster
+/// splits in two, with whichever side it is on. Bottom-up, a cluster is taken
+/// instead of its descendants when its stability is at least theirs. The root
+/// -- the whole data set -- is not a candidate (Campello, Moulavi & Sander
+/// 2013, §5): points in no selected cluster are noise.
+///
+/// A point's probability is the density at which it leaves over the highest
+/// density its cluster reaches before it ends or splits, as in McInnes, Healy & Astels (2017).
 fn extract_eom_clusters(condensed: &[CondensedNode], n: usize) -> (Vec<Option<usize>>, Vec<f64>) {
-    if condensed.is_empty() {
-        return (vec![None; n], vec![0.0; n]);
-    }
-
-    // Identify all cluster IDs (non-point nodes)
-    let mut cluster_ids: std::collections::HashSet<usize> = std::collections::HashSet::new();
-    for node in condensed {
-        cluster_ids.insert(node.parent);
-        if node.child_size > 1 {
-            cluster_ids.insert(node.child);
-        }
-    }
-
-    // Compute birth lambda for each cluster (minimum lambda among its condensed entries)
-    let mut birth_lambda: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
-    for node in condensed {
-        let entry = birth_lambda.entry(node.parent).or_insert(1e300);
-        if node.lambda_val < *entry {
-            *entry = node.lambda_val;
-        }
-    }
-
-    // Compute stability for each cluster
-    // S(C) = Σ_p (λ_death(p) - λ_birth(C)) for individual points in C
-    let mut stability: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
-    for &cid in &cluster_ids {
-        stability.insert(cid, 0.0);
-    }
-
-    for node in condensed {
-        if node.child_size == 1 {
-            // Individual point falling out
-            let birth = birth_lambda.get(&node.parent).copied().unwrap_or(0.0);
-            let death = node.lambda_val;
-            let contrib = (death - birth).max(0.0);
-            *stability.entry(node.parent).or_insert(0.0) += contrib;
-        }
-    }
-
-    // Find parent-child relationships among clusters
-    let mut cluster_children: std::collections::HashMap<usize, Vec<usize>> =
-        std::collections::HashMap::new();
-    for node in condensed {
-        if node.child_size > 1 && cluster_ids.contains(&node.child) {
-            cluster_children
-                .entry(node.parent)
-                .or_default()
-                .push(node.child);
-        }
-    }
-
-    // Find leaf clusters (no children in condensed tree)
-    let leaf_clusters: Vec<usize> = cluster_ids
+    // Cluster ids are 0 (the root), 1, 2, …, a child's always above its parent's.
+    let clusters = condensed
         .iter()
-        .filter(|&&cid| !cluster_children.contains_key(&cid))
-        .copied()
-        .collect();
-
-    // EOM: bottom-up selection
-    let mut selected = std::collections::HashSet::new();
-    for &leaf in &leaf_clusters {
-        selected.insert(leaf);
+        .filter(|e| e.child_size > 1)
+        .map(|e| e.child + 1)
+        .max()
+        .unwrap_or(1);
+    let mut parent = vec![0_usize; clusters];
+    let mut birth = vec![0.0_f64; clusters];
+    for e in condensed.iter().filter(|e| e.child_size > 1) {
+        parent[e.child] = e.parent;
+        birth[e.child] = e.lambda_val;
+    }
+    let mut stability = vec![0.0_f64; clusters];
+    let mut peak = vec![0.0_f64; clusters];
+    for e in condensed {
+        stability[e.parent] += (e.lambda_val - birth[e.parent]) * e.child_size as f64;
+        peak[e.parent] = peak[e.parent].max(e.lambda_val);
     }
 
-    // Topological order: process children before parents
-    // Simple approach: repeatedly process nodes whose children are all processed
-    let mut processed = std::collections::HashSet::new();
-    for &leaf in &leaf_clusters {
-        processed.insert(leaf);
+    // Children before parents: `below[c]` is the best total of c's descendants.
+    let mut below = vec![0.0_f64; clusters];
+    let mut selected = vec![false; clusters];
+    for c in (1..clusters).rev() {
+        selected[c] = stability[c] >= below[c];
+        below[parent[c]] += stability[c].max(below[c]);
+    }
+    // Parents before children: the topmost selected cluster holds everything
+    // under it.
+    let mut holder: Vec<Option<usize>> = vec![None; clusters];
+    for c in 1..clusters {
+        holder[c] = holder[parent[c]].or(selected[c].then_some(c));
     }
 
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &cid in &cluster_ids {
-            if processed.contains(&cid) {
-                continue;
-            }
-            if let Some(ch) = cluster_children.get(&cid) {
-                if ch.iter().all(|c| processed.contains(c)) {
-                    // All children processed: compare stability
-                    let s_parent = stability.get(&cid).copied().unwrap_or(0.0);
-                    let s_children: f64 = ch
-                        .iter()
-                        .map(|c| stability.get(c).copied().unwrap_or(0.0))
-                        .sum();
-
-                    if s_parent > s_children {
-                        // Parent more stable: select parent, deselect children subtrees
-                        selected.insert(cid);
-                        deselect_subtree(cid, &cluster_children, &mut selected);
-                        selected.insert(cid); // re-insert after deselect_subtree
-                                              // Propagate parent stability upward
-                    } else {
-                        // Children more stable: keep children selected
-                        // Propagate children stability upward
-                        *stability.entry(cid).or_insert(0.0) = s_children;
-                    }
-                    processed.insert(cid);
-                    changed = true;
-                }
-            }
-        }
-    }
-
-    // Assign labels: map selected cluster IDs to 0-based labels
-    let mut selected_sorted: Vec<usize> = selected.iter().copied().collect();
-    selected_sorted.sort();
-    let label_map: std::collections::HashMap<usize, usize> = selected_sorted
-        .iter()
-        .enumerate()
-        .map(|(i, &cid)| (cid, i))
-        .collect();
-
-    // Assign each point to its selected cluster
-    // Point → which clusters contain it → find the deepest selected cluster
-    let mut point_cluster: Vec<Option<usize>> = vec![None; n];
-    let mut point_lambda: Vec<f64> = vec![0.0; n];
-
-    for node in condensed {
-        if node.child_size == 1 && node.child < n {
-            // This point belongs to node.parent cluster
-            // Walk up to find which selected cluster contains it
-            let mut cluster = node.parent;
-            while !selected.contains(&cluster) {
-                // Find parent of this cluster in condensed tree
-                let parent_of = condensed
-                    .iter()
-                    .find(|cn| cn.child == cluster && cn.child_size > 1)
-                    .map(|cn| cn.parent);
-                match parent_of {
-                    Some(p) => cluster = p,
-                    None => break,
-                }
-            }
-            if selected.contains(&cluster) {
-                if let Some(&label) = label_map.get(&cluster) {
-                    point_cluster[node.child] = Some(label);
-                    point_lambda[node.child] = node.lambda_val;
-                }
-            }
-        }
-    }
-
-    // Compute probabilities
-    // For each selected cluster, compute max lambda (max death lambda among its points)
-    let mut cluster_max_lambda: std::collections::HashMap<usize, f64> =
-        std::collections::HashMap::new();
-    for (i, label) in point_cluster.iter().enumerate() {
-        if let Some(l) = label {
-            if let Some(&cid) = selected_sorted.get(*l) {
-                let entry = cluster_max_lambda.entry(cid).or_insert(0.0_f64);
-                if point_lambda[i] > *entry {
-                    *entry = point_lambda[i];
-                }
-            }
-        }
-    }
-
+    let mut labels = vec![None; n];
     let mut probabilities = vec![0.0_f64; n];
-    for (i, label) in point_cluster.iter().enumerate() {
-        if let Some(l) = label {
-            if let Some(&cid) = selected_sorted.get(*l) {
-                let birth = birth_lambda.get(&cid).copied().unwrap_or(0.0);
-                let max_lam = cluster_max_lambda.get(&cid).copied().unwrap_or(birth);
-                let range = max_lam - birth;
-                if range.is_finite() && range > 0.0 && point_lambda[i].is_finite() {
-                    probabilities[i] = ((point_lambda[i] - birth) / range).clamp(0.0, 1.0);
-                } else {
-                    probabilities[i] = 1.0;
-                }
-            }
+    for e in condensed.iter().filter(|e| e.child_size == 1) {
+        if let Some(c) = holder[e.parent] {
+            labels[e.child] = Some(c);
+            probabilities[e.child] = if peak[c] > 0.0 {
+                (e.lambda_val / peak[c]).min(1.0)
+            } else {
+                1.0
+            };
         }
     }
-
-    (point_cluster, probabilities)
-}
-
-/// Deselect all descendants of a cluster.
-fn deselect_subtree(
-    cluster: usize,
-    cluster_children: &std::collections::HashMap<usize, Vec<usize>>,
-    selected: &mut std::collections::HashSet<usize>,
-) {
-    if let Some(ch) = cluster_children.get(&cluster) {
-        for &c in ch {
-            selected.remove(&c);
-            deselect_subtree(c, cluster_children, selected);
-        }
-    }
+    (labels, probabilities)
 }
 
 // ── Cluster Validation Metrics ─────────────────────────────────────────

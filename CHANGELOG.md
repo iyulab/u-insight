@@ -8,6 +8,16 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+### Fixed
+
+- `hdbscan` (`insight_hdbscan`, .NET `Hdbscan`) chose the wrong clusters: too many small ones and too much noise on data whose groups differ in
+  density or touch. The stability of a cluster left out the points that stay until it splits, measured from the density at which its first
+  point leaves instead of the one at which the cluster appears, and took a point that falls out alone as infinitely dense. Labels and
+  probabilities now agree with scikit-learn's `HDBSCAN` and the `hdbscan` package.
+- `hdbscan` no longer returns the whole data set as one cluster: a single dense group is noise, as in the paper.
+- The probability is the density at which a point leaves its cluster over the highest density of the cluster, the definition of the `hdbscan`
+  package; it was measured from the density at which the first point leaves, which gave that point 0.
+
 ## [0.46.1] - 2026-12-30
 
 The .NET client is `UInsight` 0.46.1.
