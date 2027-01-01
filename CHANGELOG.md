@@ -8,6 +8,10 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+## [0.48.0] - 2027-01-01
+
+The .NET client is `UInsight` 0.48.0.
+
 ### Added
 
 - The outliers of one series over the C ABI and .NET: `insight_univariate_outliers` and
