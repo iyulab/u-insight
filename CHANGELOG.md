@@ -8,6 +8,10 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+## [0.47.0] - 2027-01-01
+
+The .NET client is `UInsight` 0.47.0.
+
 ### Changed
 
 - **Breaking** -- `detect_outliers` and `detect_outliers_slice` return `Result<OutlierResult, InsightError>` instead of an
