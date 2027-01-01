@@ -92,6 +92,9 @@ ok(isRefusal(e, 'malformed_input'), `kmeans: a JSON string: ${show(e)}`)
 e = refusal(() => m.kmeans([0, 1, 2, 3], 2))
 ok(isRefusal(e, 'malformed_input'), `kmeans: a flat array where a matrix belongs: ${show(e)}`)
 
+e = refusal(() => m.hierarchical(points, ['ward']))
+ok(isRefusal(e, 'malformed_input'), `hierarchical: an array as the options: ${show(e)}`)
+
 const hc = m.hierarchical(points, { linkage: 'ward', n_clusters: 2 })
 ok(hc.labels.length === 6 && hc.labels[0] === hc.labels[2] && hc.labels[3] === hc.labels[5] && hc.labels[0] !== hc.labels[3],
   `hierarchical: two separated groups: ${JSON.stringify(hc)}`)

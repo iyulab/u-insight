@@ -8,6 +8,11 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+### Fixed
+
+- WebAssembly: an array where an object belongs (`hierarchical(points, ["ward"])`) was read as the object's fields in order; it is refused
+  (`malformed_input`, at its position).
+
 ## [0.48.0] - 2027-01-01
 
 The .NET client is `UInsight` 0.48.0.

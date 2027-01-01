@@ -75,6 +75,9 @@ mod refusal;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
+#[cfg(feature = "wasm")]
+mod objects_only;
+
 #[cfg(all(test, feature = "wasm"))]
 mod engine_card;
 
