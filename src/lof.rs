@@ -14,6 +14,14 @@
 //! 3. Local reachability density: LRD_k(p) = |N_k(p)| / Σ reach-dist_k(p, o)
 //! 4. LOF_k(p) = mean(LRD of neighbors) / LRD(p)
 //!
+//! Where more than `k` points coincide the k-distance is 0 and the density has
+//! no value. The neighborhood of such a point then reaches to the nearest
+//! *other* location, and that distance is its k-distance: every score is
+//! finite, and a point beside the pile scores lower than one farther away. (The
+//! paper offers the distance to the k-th distinct location instead. Where a
+//! table of counts has few distinct values, that reaches as far as the outlier
+//! itself, which then sets the density it is compared with.)
+//!
 //! Scores:
 //! - LOF ≈ 1.0: normal (similar density to neighbors)
 //! - LOF > 1.0: less dense than neighbors (potential outlier)
@@ -43,6 +51,7 @@
 //! ```
 
 use crate::error::{Bound, InsightError};
+use std::collections::HashMap;
 
 // ── Configuration ─────────────────────────────────────────────────────
 
@@ -97,7 +106,7 @@ impl LofConfig {
 /// Result of LOF anomaly detection.
 #[derive(Debug, Clone)]
 pub struct LofResult {
-    /// LOF score for each data point. Higher = more anomalous.
+    /// LOF score for each data point, finite. Higher = more anomalous.
     pub scores: Vec<f64>,
     /// Binary anomaly labels: true = anomaly (LOF > threshold).
     pub anomalies: Vec<bool>,
@@ -186,12 +195,34 @@ pub fn lof(data: &[Vec<f64>], config: &LofConfig) -> Result<LofResult, InsightEr
     // size*: a fixed tolerance is nothing for lengths near 1e9 and more than
     // every distance for lengths near 1e-15. The k nearest are always among
     // them (the k-th is at the k-distance).
+    //
+    // Where the k-distance is 0 the neighbourhood reaches to the nearest other
+    // location. Every point of such a pile has the same neighbourhood but for
+    // itself, so the first stands for all: a list each would be as many entries
+    // as the square of the pile.
     let mut k_distances = vec![0.0_f64; n];
     let mut k_neighbors: Vec<Vec<(usize, f64)>> = Vec::with_capacity(n);
+    let mut stands_for: Vec<usize> = (0..n).collect();
+    let mut piles: HashMap<Vec<u64>, usize> = HashMap::new();
     let tree = crate::knn::KdTree::new(data);
-    for (i, k_dist) in k_distances.iter_mut().enumerate() {
-        let (kth, neighbours) = tree.neighbourhood(i, k, 1e-12);
-        *k_dist = kth;
+    for i in 0..n {
+        // `+ 0.0` makes -0.0 and 0.0 one location.
+        let location: Vec<u64> = data[i].iter().map(|v| (v + 0.0).to_bits()).collect();
+        if let Some(&first) = piles.get(&location) {
+            stands_for[i] = first;
+            k_distances[i] = k_distances[first];
+            k_neighbors.push(Vec::new());
+            continue;
+        }
+        let (mut kth, mut neighbours) = tree.neighbourhood(i, k, 1e-12);
+        if kth == 0.0 {
+            piles.insert(location, i);
+            let coincident = neighbours.len();
+            if coincident + 1 < n {
+                (kth, neighbours) = tree.neighbourhood(i, coincident + 1, 1e-12);
+            }
+        }
+        k_distances[i] = kth;
         k_neighbors.push(neighbours);
     }
 
@@ -199,6 +230,10 @@ pub fn lof(data: &[Vec<f64>], config: &LofConfig) -> Result<LofResult, InsightEr
     let mut lrd = vec![0.0_f64; n];
 
     for i in 0..n {
+        if stands_for[i] != i {
+            lrd[i] = lrd[stands_for[i]];
+            continue;
+        }
         let neighbors = &k_neighbors[i];
         let nk = neighbors.len() as f64;
 
@@ -208,7 +243,7 @@ pub fn lof(data: &[Vec<f64>], config: &LofConfig) -> Result<LofResult, InsightEr
         lrd[i] = if sum_reach_dist > 0.0 {
             nk / sum_reach_dist
         } else {
-            f64::MAX // all neighbors at distance 0 (duplicates)
+            f64::MAX // every point is at this location
         };
     }
 
@@ -216,6 +251,10 @@ pub fn lof(data: &[Vec<f64>], config: &LofConfig) -> Result<LofResult, InsightEr
     let mut scores = vec![0.0_f64; n];
 
     for i in 0..n {
+        if stands_for[i] != i {
+            scores[i] = scores[stands_for[i]];
+            continue;
+        }
         let neighbors = &k_neighbors[i];
         let nk = neighbors.len() as f64;
 
@@ -224,7 +263,7 @@ pub fn lof(data: &[Vec<f64>], config: &LofConfig) -> Result<LofResult, InsightEr
         scores[i] = if lrd[i] > 0.0 && lrd[i] < f64::MAX {
             avg_neighbor_lrd / lrd[i]
         } else {
-            1.0 // duplicate points → treat as inlier
+            1.0 // every point is at this location: none is an outlier
         };
     }
 
@@ -475,7 +514,7 @@ mod tests {
         );
     }
 
-    /// LOF as it was computed before the k-d tree: every distance, sorted.
+    /// LOF by its definition: every distance, sorted.
     fn scores_by_full_sort(data: &[Vec<f64>], k: usize) -> Vec<f64> {
         let n = data.len();
         let mut k_distances = vec![0.0_f64; n];
@@ -486,7 +525,11 @@ mod tests {
                 .map(|j| (j, euclidean_distance(&data[i], &data[j])))
                 .collect();
             dists.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-            k_distances[i] = dists[k - 1].1;
+            k_distances[i] = dists[k - 1..]
+                .iter()
+                .map(|&(_, d)| d)
+                .find(|&d| d > 0.0)
+                .unwrap_or(0.0);
             let tied = k_distances[i] * (1.0 + 1e-12);
             k_neighbors[i] = dists
                 .iter()
@@ -550,6 +593,62 @@ mod tests {
                 assert_eq!(differ, 0, "dims {dims} k {k}: {differ} scores differ");
             }
         }
+    }
+
+    /// More than `k` coincident points have no density of their own. The point
+    /// beside them must not come out ahead of the one far from them.
+    #[test]
+    fn beside_a_pile_of_equal_points_a_score_is_finite_and_grows_with_distance() {
+        let with = |x: f64| {
+            let mut data = vec![vec![0.0, 0.0]; 40];
+            data.push(vec![0.01, 0.0]);
+            data.push(vec![x, 0.0]);
+            data.extend((0..40).map(|i| vec![50.0 + i as f64, 50.0]));
+            lof(&data, &LofConfig::default()).expect("valid").scores
+        };
+        let mut last = 0.0;
+        for x in [0.02, 0.1, 1.0, 10.0] {
+            let scores = with(x);
+            assert!(scores.iter().all(|s| s.is_finite()), "{scores:?}");
+            assert!((scores[0] - 1.0).abs() < 0.1 && (scores[40] - 1.0).abs() < 0.1);
+            assert!(scores[41] > last, "{x}: {} after {last}", scores[41]);
+            last = scores[41];
+        }
+        let far = with(1000.0);
+        assert!(far[41] > 20.0 && far[41] > far[40], "{far:?}");
+    }
+
+    /// A column of counts: mostly 0, a 1 and a 500.
+    #[test]
+    fn a_rare_count_among_zeros_stands_out() {
+        let mut data = vec![vec![0.0]; 30];
+        data[3] = vec![500.0];
+        data[9] = vec![1.0];
+        let scores = lof(&data, &LofConfig::default()).expect("valid").scores;
+        assert!(scores[3] > 100.0 && scores[9] < 1.5, "{scores:?}");
+        // The sign of a zero is not a location.
+        data[0] = vec![-0.0];
+        assert_eq!(
+            lof(&data, &LofConfig::default()).expect("valid").scores,
+            scores
+        );
+    }
+
+    #[test]
+    fn one_location_has_no_outlier() {
+        let scores = lof(&vec![vec![3.0, 4.0]; 30], &LofConfig::default())
+            .expect("valid")
+            .scores;
+        assert!(scores.iter().all(|&s| s == 1.0), "{scores:?}");
+    }
+
+    /// A list of neighbours for each point of the pile would be 10^10 entries.
+    #[test]
+    fn a_large_pile_takes_no_memory_of_its_square() {
+        let mut data = vec![vec![0.0]; 100_000];
+        data.push(vec![7.0]);
+        let scores = lof(&data, &LofConfig::default()).expect("valid").scores;
+        assert!(scores.iter().all(|s| s.is_finite()));
     }
 
     #[test]

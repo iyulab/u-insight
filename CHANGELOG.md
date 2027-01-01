@@ -8,6 +8,13 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+### Fixed
+
+- `lof` gave an infinite score to a point whose neighbours coincide in more than `k` copies, however near it was: 0.01 from
+  a pile of 40 equal points scored above 1000 from everything. The neighbourhood of coincident points now reaches to the
+  nearest other location, so every score is finite and grows with the distance. Scores change only where more than `k`
+  points coincide. A pile of `m` equal points takes memory in proportion to `m`, not `m²`.
+
 ## [0.46.2] - 2026-12-31
 
 The .NET client is `UInsight` 0.46.2.
