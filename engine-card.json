@@ -740,7 +740,7 @@
     },
     {
       "id": "detect_univariate_outliers",
-      "summary": "Outliers of a numeric sample by the IQR (Tukey) fences, z-score, modified z-score or Hampel rule: the indices, scores, count, share and the fences used.",
+      "summary": "Outliers of a numeric sample by the IQR (Tukey) fences, z-score, modified z-score or Hampel rule: the indices, scores, count, share, the fences used and the scale they are built on.",
       "input": {
         "schema": "schemas/wasm.schema.json#/$defs/detect_univariate_outliers.input",
         "arguments": ["data"],
@@ -788,7 +788,7 @@
           }
         ],
         "limits": [
-          "Constant or near-constant data (spread below 1e-15 in absolute terms) give no fences; the Hampel identifier is covered by unit tests."
+          "Values that are all equal are refused; the Hampel identifier and the mean absolute deviation used where the IQR or the MAD is 0 are covered by unit tests against the closed form."
         ]
       },
       "performance": {

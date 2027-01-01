@@ -8,8 +8,20 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking** -- `detect_outliers` and `detect_outliers_slice` return `Result<OutlierResult, InsightError>` instead of an
+  `Option`: too few values, a column that is not numeric and values that are all equal are told apart. Equal values were
+  "0 outliers" with NaN fences; they are now `DegenerateData` (WASM `detect_univariate_outliers`: `degenerate_data`).
+  A result always has finite fences.
+- **Breaking** -- `OutlierResult` has `scale` (`OutlierScale`; WASM `"iqr"`, `"std_dev"`, `"mad"`, `"mean_abs_dev"`), what its
+  `spread` measures.
+
 ### Fixed
 
+- Outliers of one column where half of the values or more are equal. The modified z-score and the Hampel identifier
+  reported none however far a value was, and the Tukey fences flagged every value that differed, with scores near 1e17.
+  Where the MAD or the IQR is 0 all three now use the mean absolute deviation from the median.
 - `lof` gave an infinite score to a point whose neighbours coincide in more than `k` copies, however near it was: 0.01 from
   a pile of 40 equal points scored above 1000 from everything. The neighbourhood of coincident points now reaches to the
   nearest other location, so every score is finite and grows with the distance. Scores change only where more than `k`

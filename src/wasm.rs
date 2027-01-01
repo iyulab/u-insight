@@ -401,6 +401,14 @@ fn outlier_method_name(method: crate::profiling::OutlierMethod) -> &'static str 
     }
 }
 
+/// The names a result reports the scale of its `spread` by.
+const OUTLIER_SCALES: [(&str, crate::profiling::OutlierScale); 4] = [
+    ("iqr", crate::profiling::OutlierScale::Iqr),
+    ("std_dev", crate::profiling::OutlierScale::StdDev),
+    ("mad", crate::profiling::OutlierScale::Mad),
+    ("mean_abs_dev", crate::profiling::OutlierScale::MeanAbsDev),
+];
+
 /// The value `table` gives `name` (`fold_case`: compared in lowercase), or
 /// `unknown_option` at `parameter` listing the table's names -- the parser
 /// and its refusal read one list.
@@ -2161,12 +2169,14 @@ pub fn condition_number_diagnostic(
 /// Optional, defaults to `"iqr"`.
 ///
 /// # Output
-/// `{ method, indices, scores, count, pct, lower_fence, upper_fence, center, spread }`
+/// `{ method, indices, scores, count, pct, lower_fence, upper_fence, center, spread, scale }`
 ///
 /// `method` aliases: `tukey` → IQR Tukey fences (k=1.5), `three_sigma` →
 /// mean ± 3·σ. `modified_zscore` fences at median ± 3.5·(MAD/0.6745)
 /// (Iglewicz & Hoaglin), `hampel` at median ± 3·(MAD/0.6745) (the Hampel
-/// identifier).
+/// identifier). Where the IQR or the MAD is 0, `scale` is `mean_abs_dev` and
+/// the fences come from the mean absolute deviation from the median. Equal
+/// values are refused as `degenerate_data`.
 #[derive(Deserialize, tsify::Tsify)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -2196,6 +2206,9 @@ struct UnivariateOutlierDto {
     upper_fence: f64,
     center: f64,
     spread: f64,
+    #[tsify(type = "\"iqr\" | \"std_dev\" | \"mad\" | \"mean_abs_dev\"")]
+    #[cfg_attr(test, schemars(schema_with = "card_schema::outlier_scale"))]
+    scale: &'static str,
 }
 
 #[wasm_bindgen(unchecked_return_type = "UnivariateOutlierDto")]
@@ -2207,16 +2220,7 @@ pub fn detect_univariate_outliers(
     use crate::profiling::detect_outliers_slice;
     let method = named("method", &req.method, &OUTLIER_METHODS, false).map_err(js_err)?;
 
-    let r = detect_outliers_slice(&req.data, method).ok_or_else(|| {
-        js_err(WireError::new(
-            Code::InsufficientData,
-            format!(
-                "outlier detection needs at least 3 values, got {}",
-                req.data.len()
-            ),
-            json!({ "parameter": "data", "min": 3, "got": req.data.len() }),
-        ))
-    })?;
+    let r = detect_outliers_slice(&req.data, method).map_err(js_err)?;
 
     let method_str = outlier_method_name(r.method);
 
@@ -2230,6 +2234,11 @@ pub fn detect_univariate_outliers(
         upper_fence: r.upper_fence,
         center: r.center,
         spread: r.spread,
+        scale: OUTLIER_SCALES
+            .iter()
+            .find(|(_, scale)| *scale == r.scale)
+            .map(|(name, _)| *name)
+            .expect("every scale has a name"),
     };
 
     serde_wasm_bindgen::to_value(&dto).map_err(js_err)
@@ -3003,6 +3012,10 @@ mod card_schema {
 
     pub(super) fn outlier_method(_: &mut SchemaGenerator) -> Schema {
         names(&super::OUTLIER_METHODS)
+    }
+
+    pub(super) fn outlier_scale(_: &mut SchemaGenerator) -> Schema {
+        names(&super::OUTLIER_SCALES)
     }
 
     pub(super) fn normality_test(_: &mut SchemaGenerator) -> Schema {

@@ -119,6 +119,21 @@ ok(isRefusal(e, 'empty_input'), `dbscan: no points: ${show(e)}`)
 e = refusal(() => m.silhouette(points, [0, 0, 0, 1, 1], 2))
 ok(isRefusal(e, 'dimension_mismatch') && e.expected === 6 && e.got === 5, `silhouette: labels shorter than the data: ${show(e)}`)
 
+// Mostly equal values: the scale is named, and equal ones are refused, not "0 outliers".
+const counts = Array(30).fill(0)
+counts[3] = 500
+counts[9] = 1
+for (const method of ['iqr', 'modified_zscore', 'hampel']) {
+  const r = m.detect_univariate_outliers({ data: counts, method })
+  ok(r.scale === 'mean_abs_dev' && r.indices.join() === '3' && r.scores[0] > 5 && r.scores[0] < 50 && r.upper_fence > 1,
+    `detect_univariate_outliers: ${method} on counts: ${JSON.stringify(r)}`)
+}
+ok(m.detect_univariate_outliers({ data: [1, 2, 3, 4, 50] }).scale === 'iqr', 'detect_univariate_outliers: the IQR is named')
+e = refusal(() => m.detect_univariate_outliers({ data: [5, 5, 5, 5] }))
+ok(isRefusal(e, 'degenerate_data') && e.parameter === 'data', `detect_univariate_outliers: equal values: ${show(e)}`)
+e = refusal(() => m.detect_univariate_outliers({ data: [1, 2] }))
+ok(isRefusal(e, 'insufficient_data') && e.parameter === 'data' && e.min === 3 && e.got === 2, `detect_univariate_outliers: two values: ${show(e)}`)
+
 // A mask per point, not a list of indices.
 const forest = m.isolation_forest([...points, [100, 100]], { seed: 1 })
 ok(forest.scores.length === 7 && forest.anomalies.length === 7 && forest.anomalies.every((a) => typeof a === 'boolean') &&

@@ -22,6 +22,7 @@
 //! ```
 
 use crate::dataframe::{Column, DataFrame, DataType};
+use crate::error::InsightError;
 use std::collections::{HashMap, HashSet};
 
 // ── Numeric Profile ───────────────────────────────────────────────────
@@ -707,6 +708,24 @@ pub enum OutlierMethod {
     Hampel,
 }
 
+/// What [`OutlierResult::spread`] measures: each method has a scale of its own,
+/// and the two built on the middle of the data fall back where that middle is
+/// one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutlierScale {
+    /// Interquartile range, Q3 - Q1 ([`OutlierMethod::Iqr`]).
+    Iqr,
+    /// Sample standard deviation ([`OutlierMethod::Zscore`]).
+    StdDev,
+    /// Median absolute deviation from the median
+    /// ([`OutlierMethod::ModifiedZscore`], [`OutlierMethod::Hampel`]).
+    Mad,
+    /// Mean absolute deviation from the median: the scale where the IQR or the
+    /// MAD is 0, which takes half of the values being equal and is the rule in
+    /// counts of a rare event.
+    MeanAbsDev,
+}
+
 /// Result of outlier detection on a numeric column.
 #[derive(Debug, Clone)]
 pub struct OutlierResult {
@@ -714,29 +733,42 @@ pub struct OutlierResult {
     pub method: OutlierMethod,
     /// Indices of detected outliers (into the original column).
     pub indices: Vec<usize>,
-    /// Outlier scores (absolute deviation from center).
+    /// How far out each of them is. `Zscore`, `ModifiedZscore`, `Hampel`: the
+    /// distance from `center` in standard deviations, estimated from `spread`.
+    /// `Iqr`: the distance beyond the fence in interquartile ranges, estimated
+    /// from `spread` when that is the mean absolute deviation.
     pub scores: Vec<f64>,
     /// Number of outliers detected.
     pub count: usize,
     /// Percentage of outliers among valid values.
     pub pct: f64,
     /// Lower fence (values strictly below this are outliers).
-    /// `f64::NAN` when the detector cannot establish a fence (zero variance
-    /// or zero MAD). Fewer than 3 valid values give no result at all.
     pub lower_fence: f64,
     /// Upper fence (values strictly above this are outliers).
-    /// `f64::NAN` when the detector cannot establish a fence.
     pub upper_fence: f64,
-    /// Center used by the detector: median (Iqr / ModifiedZscore) or mean (Zscore).
+    /// Center used by the detector: median (Iqr / ModifiedZscore / Hampel) or mean (Zscore).
     pub center: f64,
-    /// Spread used by the detector: IQR (Iqr), MAD (ModifiedZscore), std-dev (Zscore).
+    /// Spread used by the detector, positive: what `scale` names.
     pub spread: f64,
+    /// Which spread that is.
+    pub scale: OutlierScale,
 }
 
 /// Detects outliers in a numeric column using the specified method.
 ///
-/// Null values are skipped. Returns `None` if the column is not numeric
-/// or has insufficient valid data.
+/// Null, NaN and infinite values are skipped.
+///
+/// Where the IQR or the MAD is 0 -- half of the values or more are equal --
+/// the fences are set from the mean absolute deviation from the median
+/// instead, and [`OutlierResult::scale`] says so (Iglewicz & Hoaglin 1993,
+/// whose modified z-score is then `(x - median) / (1.253314 · MeanAD)`; the
+/// fences of Tukey take the IQR a normal sample of that deviation has).
+///
+/// # Errors
+/// [`InsightError::InvalidParameter`] for a column that is not numeric,
+/// [`InsightError::InsufficientData`] for fewer than 3 valid values, and
+/// [`InsightError::DegenerateData`] when every value is the same: there is no
+/// scale to call a value far on, which is not the same as no outliers.
 ///
 /// ```
 /// use u_insight::dataframe::{Column, ValidityBitmap};
@@ -750,232 +782,193 @@ pub struct OutlierResult {
 /// assert!(result.count >= 1); // 100.0 is an outlier
 /// assert!(result.indices.contains(&4));
 /// ```
-pub fn detect_outliers(col: &Column, method: OutlierMethod) -> Option<OutlierResult> {
-    let (values, validity) = match col {
-        Column::Numeric { values, validity } => (values, validity),
-        _ => return None,
+pub fn detect_outliers(col: &Column, method: OutlierMethod) -> Result<OutlierResult, InsightError> {
+    let Column::Numeric { values, validity } = col else {
+        return Err(InsightError::InvalidParameter {
+            name: "column".into(),
+            message: "outlier detection reads a numeric column".into(),
+        });
     };
-
-    let valid: Vec<(usize, f64)> = validity
-        .valid_indices()
-        .map(|i| (i, values[i]))
-        .filter(|(_, v)| v.is_finite()) // skip NaN/Inf
-        .collect();
-
-    // Fewer than 3 values give no fence: say so, rather than report
-    // "0 outliers" against NaN fences.
-    if valid.len() < 3 {
-        return None;
-    }
-
-    let vals: Vec<f64> = valid.iter().map(|&(_, v)| v).collect();
-
-    match method {
-        OutlierMethod::Iqr => detect_iqr(&valid, &vals),
-        OutlierMethod::Zscore => detect_zscore(&valid, &vals),
-        OutlierMethod::ModifiedZscore => {
-            detect_robust(&valid, &vals, OutlierMethod::ModifiedZscore, 3.5)
-        }
-        OutlierMethod::Hampel => detect_robust(&valid, &vals, OutlierMethod::Hampel, 3.0),
-    }
+    detect_among(validity.valid_indices().map(|i| (i, values[i])), method)
 }
 
 /// Slice-input convenience over [`detect_outliers`].
 ///
 /// Skips NaN/Inf entries; indices in the result are positions into the
-/// original slice (not the finite subsequence). Returns `None` when fewer
-/// than 3 finite values remain.
+/// original slice (not the finite subsequence).
+///
+/// # Errors
+/// As [`detect_outliers`].
 ///
 /// ```
-/// use u_insight::profiling::{detect_outliers_slice, OutlierMethod};
+/// use u_insight::profiling::{detect_outliers_slice, OutlierMethod, OutlierScale};
 ///
 /// let data = [1.0, 2.0, 3.0, 2.5, 100.0, 2.0, 3.0, 2.0];
 /// let r = detect_outliers_slice(&data, OutlierMethod::Iqr).unwrap();
-/// assert!(r.count >= 1);
 /// assert!(r.indices.contains(&4));
-/// assert!(r.upper_fence.is_finite());
+/// assert_eq!(r.scale, OutlierScale::Iqr);
+///
+/// // Counts of a rare event: the quartiles are all 0.
+/// let mut counts = [0.0; 30];
+/// (counts[3], counts[9]) = (500.0, 1.0);
+/// let r = detect_outliers_slice(&counts, OutlierMethod::Hampel).unwrap();
+/// assert_eq!((r.indices, r.scale), (vec![3], OutlierScale::MeanAbsDev));
 /// ```
-pub fn detect_outliers_slice(data: &[f64], method: OutlierMethod) -> Option<OutlierResult> {
-    let valid: Vec<(usize, f64)> = data
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|(_, v)| v.is_finite())
-        .collect();
-
-    // Fewer than 3 values give no fence: say so, rather than report
-    // "0 outliers" against NaN fences.
-    if valid.len() < 3 {
-        return None;
-    }
-
-    let vals: Vec<f64> = valid.iter().map(|&(_, v)| v).collect();
-
-    match method {
-        OutlierMethod::Iqr => detect_iqr(&valid, &vals),
-        OutlierMethod::Zscore => detect_zscore(&valid, &vals),
-        OutlierMethod::ModifiedZscore => {
-            detect_robust(&valid, &vals, OutlierMethod::ModifiedZscore, 3.5)
-        }
-        OutlierMethod::Hampel => detect_robust(&valid, &vals, OutlierMethod::Hampel, 3.0),
-    }
+pub fn detect_outliers_slice(
+    data: &[f64],
+    method: OutlierMethod,
+) -> Result<OutlierResult, InsightError> {
+    detect_among(data.iter().copied().enumerate(), method)
 }
 
-fn detect_iqr(valid: &[(usize, f64)], vals: &[f64]) -> Option<OutlierResult> {
-    let q1 = u_numflow::stats::quantile(vals, 0.25)?;
-    let q3 = u_numflow::stats::quantile(vals, 0.75)?;
-    let median = u_numflow::stats::median(vals)?;
-    let iqr = q3 - q1;
-    let k = 1.5;
-    let lower = q1 - k * iqr;
-    let upper = q3 + k * iqr;
+/// The MAD of a normal sample in standard deviations, to the four places the
+/// modified z-score is published with.
+const MAD_PER_SIGMA: f64 = 0.6745;
+/// A normal standard deviation in mean absolute deviations: √(π/2).
+const SIGMA_PER_MEAN_AD: f64 = 1.253_314_137_315_500_3;
+/// A normal interquartile range in standard deviations: 2·Φ⁻¹(0.75).
+const IQR_PER_SIGMA: f64 = 1.348_979_500_392_163_5;
+
+/// Fences around a centre, and the unit its scores are in.
+struct Fences {
+    lower: f64,
+    upper: f64,
+    center: f64,
+    spread: f64,
+    scale: OutlierScale,
+    /// What a score of 1 is.
+    unit: f64,
+}
+
+fn detect_among(
+    values: impl Iterator<Item = (usize, f64)>,
+    method: OutlierMethod,
+) -> Result<OutlierResult, InsightError> {
+    let valid: Vec<(usize, f64)> = values.filter(|(_, v)| v.is_finite()).collect();
+    let vals: Vec<f64> = valid.iter().map(|&(_, v)| v).collect();
+    if vals.len() < 3 {
+        return Err(InsightError::InsufficientData {
+            parameter: "data".into(),
+            min_required: 3,
+            actual: vals.len(),
+        });
+    }
+    let fences = match method {
+        OutlierMethod::Iqr => tukey_fences(&vals),
+        OutlierMethod::Zscore => zscore_fences(&vals),
+        OutlierMethod::ModifiedZscore => robust_fences(&vals, 3.5),
+        OutlierMethod::Hampel => robust_fences(&vals, 3.0),
+    }
+    .ok_or_else(|| InsightError::DegenerateData {
+        parameter: Some("data".into()),
+        reason: "every value is the same: there is no scale to measure an outlier on".into(),
+    })?;
 
     let mut indices = Vec::new();
     let mut scores = Vec::new();
-    for &(idx, v) in valid {
-        if v < lower || v > upper {
-            let score = if v < lower {
-                (lower - v) / iqr.max(1e-15)
-            } else {
-                (v - upper) / iqr.max(1e-15)
-            };
-            indices.push(idx);
-            scores.push(score);
-        }
+    for &(idx, v) in &valid {
+        let score = match method {
+            OutlierMethod::Iqr if v < fences.lower => (fences.lower - v) / fences.unit,
+            OutlierMethod::Iqr if v > fences.upper => (v - fences.upper) / fences.unit,
+            OutlierMethod::Iqr => continue,
+            _ if v < fences.lower || v > fences.upper => (v - fences.center).abs() / fences.unit,
+            _ => continue,
+        };
+        indices.push(idx);
+        scores.push(score);
     }
-
     let count = indices.len();
-    let pct = if !valid.is_empty() {
-        (count as f64 / valid.len() as f64) * 100.0
-    } else {
-        0.0
-    };
-
-    Some(OutlierResult {
-        method: OutlierMethod::Iqr,
+    Ok(OutlierResult {
+        method,
         indices,
         scores,
         count,
-        pct,
-        lower_fence: lower,
-        upper_fence: upper,
-        center: median,
-        spread: iqr,
+        pct: (count as f64 / valid.len() as f64) * 100.0,
+        lower_fence: fences.lower,
+        upper_fence: fences.upper,
+        center: fences.center,
+        spread: fences.spread,
+        scale: fences.scale,
     })
 }
 
-fn detect_zscore(valid: &[(usize, f64)], vals: &[f64]) -> Option<OutlierResult> {
-    let mean = u_numflow::stats::mean(vals)?;
-    let std = u_numflow::stats::std_dev(vals)?;
-    let threshold = 3.0;
+/// Whether `spread` is no more than the rounding of values the size of
+/// `center` -- against the data's own size, as the Grubbs test does.
+fn no_spread(spread: f64, center: f64) -> bool {
+    spread <= 1e-12 * center.abs()
+}
 
-    // Against the data's own size, as the Grubbs test does.
-    if std <= 1e-12 * mean.abs() {
-        // Zero variance: no outliers possible; fences undefined
-        return Some(OutlierResult {
-            method: OutlierMethod::Zscore,
-            indices: Vec::new(),
-            scores: Vec::new(),
-            count: 0,
-            pct: 0.0,
-            lower_fence: f64::NAN,
-            upper_fence: f64::NAN,
-            center: mean,
-            spread: 0.0,
-        });
-    }
-
-    let mut indices = Vec::new();
-    let mut scores = Vec::new();
-    for &(idx, v) in valid {
-        let z = ((v - mean) / std).abs();
-        if z > threshold {
-            indices.push(idx);
-            scores.push(z);
-        }
-    }
-
-    let count = indices.len();
-    let pct = if !valid.is_empty() {
-        (count as f64 / valid.len() as f64) * 100.0
+/// Tukey's fences, 1.5 interquartile ranges beyond the quartiles.
+fn tukey_fences(vals: &[f64]) -> Option<Fences> {
+    let q1 = u_numflow::stats::quantile(vals, 0.25)?;
+    let q3 = u_numflow::stats::quantile(vals, 0.75)?;
+    let center = u_numflow::stats::median(vals)?;
+    let iqr = q3 - q1;
+    let (spread, scale, unit) = if no_spread(iqr, center) {
+        let mean_ad = mean_abs_dev(vals, center)?;
+        let unit = IQR_PER_SIGMA * SIGMA_PER_MEAN_AD * mean_ad;
+        (mean_ad, OutlierScale::MeanAbsDev, unit)
     } else {
-        0.0
+        (iqr, OutlierScale::Iqr, iqr)
     };
+    Some(Fences {
+        lower: q1 - 1.5 * unit,
+        upper: q3 + 1.5 * unit,
+        center,
+        spread,
+        scale,
+        unit,
+    })
+}
 
-    Some(OutlierResult {
-        method: OutlierMethod::Zscore,
-        indices,
-        scores,
-        count,
-        pct,
-        lower_fence: mean - threshold * std,
-        upper_fence: mean + threshold * std,
-        center: mean,
+/// Three standard deviations from the mean.
+fn zscore_fences(vals: &[f64]) -> Option<Fences> {
+    let center = u_numflow::stats::mean(vals)?;
+    let std = u_numflow::stats::std_dev(vals)?;
+    if no_spread(std, center) {
+        return None;
+    }
+    Some(Fences {
+        lower: center - 3.0 * std,
+        upper: center + 3.0 * std,
+        center,
         spread: std,
+        scale: OutlierScale::StdDev,
+        unit: std,
     })
 }
 
 /// Median and MAD fences at `threshold` robust standard deviations: the
 /// modified z-score (3.5) and the Hampel identifier (3).
-fn detect_robust(
-    valid: &[(usize, f64)],
-    vals: &[f64],
-    method: OutlierMethod,
-    threshold: f64,
-) -> Option<OutlierResult> {
-    let median = u_numflow::stats::median(vals)?;
-
-    // MAD = median(|x_i - median(x)|)
-    let mut abs_devs: Vec<f64> = vals.iter().map(|&v| (v - median).abs()).collect();
-    abs_devs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+fn robust_fences(vals: &[f64], threshold: f64) -> Option<Fences> {
+    let center = u_numflow::stats::median(vals)?;
+    let abs_devs: Vec<f64> = vals.iter().map(|&v| (v - center).abs()).collect();
     let mad = u_numflow::stats::median(&abs_devs)?;
-
-    if mad <= 1e-12 * median.abs() {
-        return Some(OutlierResult {
-            method,
-            indices: Vec::new(),
-            scores: Vec::new(),
-            count: 0,
-            pct: 0.0,
-            lower_fence: f64::NAN,
-            upper_fence: f64::NAN,
-            center: median,
-            spread: 0.0,
-        });
-    }
-
-    // Modified Z-score: M_i = 0.6745 * (x_i - median) / MAD; equivalently a
-    // robust σ̂ = MAD / 0.6745 (≈ 1.4826 · MAD) for normal-distributed data.
-    let factor = 0.6745;
-    let mut indices = Vec::new();
-    let mut scores = Vec::new();
-    for &(idx, v) in valid {
-        let m = (factor * (v - median) / mad).abs();
-        if m > threshold {
-            indices.push(idx);
-            scores.push(m);
-        }
-    }
-
-    let count = indices.len();
-    let pct = if !valid.is_empty() {
-        (count as f64 / valid.len() as f64) * 100.0
+    let (spread, scale, unit) = if no_spread(mad, center) {
+        let mean_ad = mean_abs_dev(vals, center)?;
+        (
+            mean_ad,
+            OutlierScale::MeanAbsDev,
+            SIGMA_PER_MEAN_AD * mean_ad,
+        )
     } else {
-        0.0
+        (mad, OutlierScale::Mad, mad / MAD_PER_SIGMA)
     };
-
-    let scale = mad / factor;
-    Some(OutlierResult {
-        method,
-        indices,
-        scores,
-        count,
-        pct,
-        lower_fence: median - threshold * scale,
-        upper_fence: median + threshold * scale,
-        center: median,
-        spread: mad,
+    Some(Fences {
+        lower: center - threshold * unit,
+        upper: center + threshold * unit,
+        center,
+        spread,
+        scale,
+        unit,
     })
+}
+
+/// Mean absolute deviation from `center`; `None` when the values do not vary.
+fn mean_abs_dev(vals: &[f64], center: f64) -> Option<f64> {
+    let abs_devs: Vec<f64> = vals.iter().map(|&v| (v - center).abs()).collect();
+    let mean_ad = u_numflow::stats::mean(&abs_devs)?;
+    (!no_spread(mean_ad, center)).then_some(mean_ad)
 }
 
 // ── Diagnostic Flags ──────────────────────────────────────────────────
@@ -1545,13 +1538,19 @@ mod tests {
     #[test]
     fn outlier_not_numeric() {
         let col = Column::text(vec!["a".into()], ValidityBitmap::all_valid(1));
-        assert!(detect_outliers(&col, OutlierMethod::Iqr).is_none());
+        assert!(matches!(
+            detect_outliers(&col, OutlierMethod::Iqr),
+            Err(InsightError::InvalidParameter { .. })
+        ));
     }
 
     #[test]
     fn outlier_too_few_values_gives_no_result() {
         let col = Column::numeric(vec![1.0, 2.0], ValidityBitmap::all_valid(2));
-        assert!(detect_outliers(&col, OutlierMethod::Iqr).is_none());
+        assert!(matches!(
+            detect_outliers(&col, OutlierMethod::Iqr),
+            Err(InsightError::InsufficientData { actual: 2, .. })
+        ));
     }
 
     #[test]
@@ -1562,12 +1561,74 @@ mod tests {
         assert_eq!(result.count, 0);
     }
 
+    const METHODS: [OutlierMethod; 4] = [
+        OutlierMethod::Iqr,
+        OutlierMethod::Zscore,
+        OutlierMethod::ModifiedZscore,
+        OutlierMethod::Hampel,
+    ];
+
+    /// Values that do not vary have no scale, which is not "no outliers".
     #[test]
-    fn outlier_zero_variance() {
-        let data = vec![5.0; 10];
-        let col = Column::numeric(data, ValidityBitmap::all_valid(10));
-        let result = detect_outliers(&col, OutlierMethod::Zscore).unwrap();
-        assert_eq!(result.count, 0); // zero variance, no outliers
+    fn equal_values_are_refused_by_every_method() {
+        for data in [[5.0; 10], [0.0; 10], [1e9; 10]] {
+            for method in METHODS {
+                let got = detect_outliers_slice(&data, method);
+                assert!(
+                    matches!(&got, Err(InsightError::DegenerateData { parameter: Some(p), .. }) if p == "data"),
+                    "{method:?}: {got:?}"
+                );
+            }
+        }
+    }
+
+    /// More than half of the values equal: the methods agree on what is far,
+    /// say which scale they used, and give scores of an ordinary size.
+    #[test]
+    fn mostly_equal_values_are_measured_by_their_mean_deviation() {
+        let mut x = [0.0; 30];
+        (x[3], x[9]) = (500.0, 1.0);
+        let mean_ad = 501.0 / 30.0;
+        let sigma = (std::f64::consts::PI / 2.0).sqrt() * mean_ad;
+        let iqr = 1.348_979_500_392_163_5 * sigma;
+        for (method, fence, score) in [
+            (OutlierMethod::ModifiedZscore, 3.5 * sigma, 500.0 / sigma),
+            (OutlierMethod::Hampel, 3.0 * sigma, 500.0 / sigma),
+            (OutlierMethod::Iqr, 1.5 * iqr, (500.0 - 1.5 * iqr) / iqr),
+        ] {
+            let r = detect_outliers_slice(&x, method).unwrap();
+            assert_eq!(r.scale, OutlierScale::MeanAbsDev, "{method:?}");
+            assert_eq!(r.indices, [3], "{method:?}");
+            assert!(
+                (r.spread - mean_ad).abs() < 1e-12,
+                "{method:?}: {}",
+                r.spread
+            );
+            assert!((r.upper_fence - fence).abs() < 1e-9 && (r.lower_fence + fence).abs() < 1e-9);
+            assert!(
+                (r.scores[0] - score).abs() < 1e-9,
+                "{method:?}: {:?}",
+                r.scores
+            );
+        }
+        let z = detect_outliers_slice(&x, OutlierMethod::Zscore).unwrap();
+        assert_eq!((z.indices, z.scale), (vec![3], OutlierScale::StdDev));
+    }
+
+    /// A value is flagged by the fences reported: the two never disagree.
+    #[test]
+    fn what_is_flagged_is_what_lies_beyond_the_fences() {
+        let x: Vec<f64> = (0..60).map(|i| ((i * i * 37) % 101) as f64 * 0.1).collect();
+        let mut with = x.clone();
+        with.extend([40.0, -25.0]);
+        for method in METHODS {
+            let r = detect_outliers_slice(&with, method).unwrap();
+            let beyond: Vec<usize> = (0..with.len())
+                .filter(|&i| with[i] < r.lower_fence || with[i] > r.upper_fence)
+                .collect();
+            assert_eq!(r.indices, beyond, "{method:?}");
+            assert!(r.indices.contains(&60) && r.spread > 0.0, "{method:?}");
+        }
     }
 
     // ── Diagnostic flags ─────────────────────────────────────────
@@ -1926,8 +1987,16 @@ mod tests {
 
     #[test]
     fn detect_outliers_too_few_gives_no_result() {
-        assert!(detect_outliers_slice(&[1.0, 2.0], OutlierMethod::Iqr).is_none());
         // NaN does not count towards the three.
-        assert!(detect_outliers_slice(&[1.0, f64::NAN, 2.0], OutlierMethod::Iqr).is_none());
+        for data in [&[1.0, 2.0][..], &[1.0, f64::NAN, 2.0]] {
+            assert!(matches!(
+                detect_outliers_slice(data, OutlierMethod::Iqr),
+                Err(InsightError::InsufficientData {
+                    min_required: 3,
+                    actual: 2,
+                    ..
+                })
+            ));
+        }
     }
 }

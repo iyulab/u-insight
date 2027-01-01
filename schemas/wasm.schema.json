@@ -1209,7 +1209,7 @@
     },
     "OutlierInputDto": {
       "additionalProperties": false,
-      "description": "Univariate outlier detection on a flat numeric vector.\n\n# Input\n```json\n{ \"data\": [1.0, 2.0, 3.0, 100.0], \"method\": \"iqr\" }\n```\n`method` ∈ `{\"iqr\"|\"tukey\", \"zscore\"|\"three_sigma\", \"modified_zscore\"|\"hampel\"}`.\nOptional, defaults to `\"iqr\"`.\n\n# Output\n`{ method, indices, scores, count, pct, lower_fence, upper_fence, center, spread }`\n\n`method` aliases: `tukey` → IQR Tukey fences (k=1.5), `three_sigma` →\nmean ± 3·σ. `modified_zscore` fences at median ± 3.5·(MAD/0.6745)\n(Iglewicz & Hoaglin), `hampel` at median ± 3·(MAD/0.6745) (the Hampel\nidentifier).",
+      "description": "Univariate outlier detection on a flat numeric vector.\n\n# Input\n```json\n{ \"data\": [1.0, 2.0, 3.0, 100.0], \"method\": \"iqr\" }\n```\n`method` ∈ `{\"iqr\"|\"tukey\", \"zscore\"|\"three_sigma\", \"modified_zscore\"|\"hampel\"}`.\nOptional, defaults to `\"iqr\"`.\n\n# Output\n`{ method, indices, scores, count, pct, lower_fence, upper_fence, center, spread, scale }`\n\n`method` aliases: `tukey` → IQR Tukey fences (k=1.5), `three_sigma` →\nmean ± 3·σ. `modified_zscore` fences at median ± 3.5·(MAD/0.6745)\n(Iglewicz & Hoaglin), `hampel` at median ± 3·(MAD/0.6745) (the Hampel\nidentifier). Where the IQR or the MAD is 0, `scale` is `mean_abs_dev` and\nthe fences come from the mean absolute deviation from the median. Equal\nvalues are refused as `degenerate_data`.",
       "properties": {
         "data": {
           "items": {
@@ -1579,6 +1579,15 @@
           "format": "double",
           "type": "number"
         },
+        "scale": {
+          "enum": [
+            "iqr",
+            "std_dev",
+            "mad",
+            "mean_abs_dev"
+          ],
+          "type": "string"
+        },
         "scores": {
           "items": {
             "format": "double",
@@ -1604,7 +1613,8 @@
         "lower_fence",
         "upper_fence",
         "center",
-        "spread"
+        "spread",
+        "scale"
       ],
       "type": "object"
     },

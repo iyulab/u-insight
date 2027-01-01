@@ -457,6 +457,30 @@ gives the 1 × 1 matrix `[1]`.
 { "names": ["col1","col2"], "matrix": [1,0.99,0.99,1], "n": 2, "high_pairs": [{ "col_a": "col1", "col_b": "col2", "r": 0.99, "p_value": 0.01 }] }
 ```
 
+#### `detect_univariate_outliers({ data, method? }) -> UnivariateOutlierDto`
+
+Outliers of one numeric sample of at least 3 values.
+
+| `method` | Outlier when | Score |
+|---|---|---|
+| `"iqr"` (default), `"tukey"` | more than 1.5 IQR beyond the quartiles | distance beyond the fence, in IQRs |
+| `"zscore"`, `"three_sigma"` | more than 3 standard deviations from the mean | distance from the mean, in standard deviations |
+| `"modified_zscore"` | more than 3.5 robust standard deviations (MAD / 0.6745) from the median | distance from the median, in those |
+| `"hampel"` | more than 3 of them | the same |
+
+**Output:**
+```json
+{ "method": "hampel", "indices": [3], "scores": [23.9], "count": 1, "pct": 3.3, "lower_fence": -62.8, "upper_fence": 62.8, "center": 0, "spread": 16.7, "scale": "mean_abs_dev" }
+```
+
+`scale` says what `spread` measures: `"iqr"`, `"std_dev"`, `"mad"` or `"mean_abs_dev"`. The last
+is used where the IQR or the MAD is 0 — half of the values or more are equal, as in counts of a
+rare event. The fences then come from the mean absolute deviation from the median, with the
+factors a normal sample has (σ = 1.2533 of it, IQR = 1.349 σ), so that scores stay comparable.
+
+Values that are all equal are refused as `degenerate_data`: no value can be called far, which is
+not the same as `count: 0`.
+
 #### `kmeans(data, k) -> KMeansResult`
 
 K-Means++ clustering on row-major data `[[x,y,...], ...]`.
