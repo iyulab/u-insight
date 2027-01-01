@@ -157,6 +157,11 @@ internal static partial class NativeLibrary
         ref NativeStructs.CAnomalyResult result);
 
     [LibraryImport(LibraryName)]
+    public static unsafe partial int insight_univariate_outliers(
+        double* data, uint n, uint method,
+        ref NativeStructs.COutlierResult result);
+
+    [LibraryImport(LibraryName)]
     public static unsafe partial int insight_mahalanobis(
         double* data, uint nRows, uint nCols, double quantile,
         ref NativeStructs.CMahalanobisResult result);

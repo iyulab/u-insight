@@ -32,6 +32,48 @@
 #define INSIGHT_ERR_COMPUTATION_FAILED -8
 
 /**
+ * Method codes for [`insight_univariate_outliers`]. Tukey's fences: 1.5
+ * interquartile ranges beyond the quartiles.
+ */
+#define INSIGHT_OUTLIER_IQR 0
+
+/**
+ * Three standard deviations from the mean.
+ */
+#define INSIGHT_OUTLIER_ZSCORE 1
+
+/**
+ * The modified z-score: 3.5 robust standard deviations from the median.
+ */
+#define INSIGHT_OUTLIER_MODIFIED_ZSCORE 2
+
+/**
+ * The Hampel identifier: 3 robust standard deviations from the median.
+ */
+#define INSIGHT_OUTLIER_HAMPEL 3
+
+/**
+ * `COutlierResult.scale`: the interquartile range.
+ */
+#define INSIGHT_OUTLIER_SCALE_IQR 0
+
+/**
+ * The sample standard deviation.
+ */
+#define INSIGHT_OUTLIER_SCALE_STD_DEV 1
+
+/**
+ * The median absolute deviation from the median.
+ */
+#define INSIGHT_OUTLIER_SCALE_MAD 2
+
+/**
+ * The mean absolute deviation from the median: used where the interquartile
+ * range or the MAD is 0, half of the values or more being equal.
+ */
+#define INSIGHT_OUTLIER_SCALE_MEAN_ABS_DEV 3
+
+/**
  * Method codes for [`insight_correlation`].
  */
 #define INSIGHT_CORR_PEARSON 0
@@ -320,6 +362,46 @@ typedef struct CAnomalyResult {
    */
   double threshold;
 } CAnomalyResult;
+
+/**
+ * C-compatible result of [`insight_univariate_outliers`].
+ */
+typedef struct COutlierResult {
+  /**
+   * Positions of the outliers in `data`, ascending. Caller must free with
+   * `insight_free_labels`.
+   */
+  uint32_t *indices;
+  /**
+   * How far out each of them is, in the method's units. Caller must free
+   * with `insight_free_f64_array`.
+   */
+  double *scores;
+  /**
+   * Number of outliers: the length of `indices` and of `scores`.
+   */
+  uint32_t count;
+  /**
+   * What `spread` measures: one of `INSIGHT_OUTLIER_SCALE_*`.
+   */
+  uint32_t scale;
+  /**
+   * Values strictly below this are outliers.
+   */
+  double lower_fence;
+  /**
+   * Values strictly above this are outliers.
+   */
+  double upper_fence;
+  /**
+   * The median, or the mean under `INSIGHT_OUTLIER_ZSCORE`.
+   */
+  double center;
+  /**
+   * The spread the fences were set from, always positive.
+   */
+  double spread;
+} COutlierResult;
 
 /**
  * C-compatible correlation result.
@@ -843,6 +925,29 @@ int32_t insight_lof(const double *data,
                     uint32_t k,
                     double threshold,
                     struct CAnomalyResult *out);
+
+/**
+ * Finds the outliers of one series of `n` values.
+ *
+ * `method`: one of `INSIGHT_OUTLIER_IQR` (0) / `_ZSCORE` (1) /
+ * `_MODIFIED_ZSCORE` (2) / `_HAMPEL` (3). NaN and infinite values are
+ * skipped; positions are into `data` as given.
+ *
+ * Fewer than 3 finite values is `INSIGHT_ERR_INSUFFICIENT_DATA`, and values
+ * that are all the same `INSIGHT_ERR_DEGENERATE_DATA`: there is no scale to
+ * call one of them far on.
+ *
+ * # Safety
+ * - `data` must point to `n` contiguous f64 values.
+ * - `out` must point to a valid `COutlierResult`.
+ * - Caller must free `out.indices` with `insight_free_labels` and
+ *   `out.scores` with `insight_free_f64_array`, both with `out.count`.
+ */
+INSIGHT_API
+int32_t insight_univariate_outliers(const double *data,
+                                    uint32_t n,
+                                    uint32_t method,
+                                    struct COutlierResult *out);
 
 /**
  * Computes a correlation matrix over row-major numeric data.

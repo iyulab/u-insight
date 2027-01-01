@@ -100,6 +100,19 @@ internal static class NativeStructs
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    internal struct COutlierResult
+    {
+        public IntPtr Indices;
+        public IntPtr Scores;
+        public uint Count;
+        public uint Scale;
+        public double LowerFence;
+        public double UpperFence;
+        public double Center;
+        public double Spread;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct CMahalanobisResult
     {
         public IntPtr Distances;

@@ -210,6 +210,7 @@ u-insight builds as `cdylib` + `staticlib` for cross-language interop. A C heade
 | `insight_isolation_forest` | Isolation Forest anomaly detection |
 | `insight_lof` | Local Outlier Factor detection |
 | `insight_mahalanobis` | Mahalanobis distance outlier detection |
+| `insight_univariate_outliers` | Outliers of one series (Tukey, z-score, modified z-score, Hampel) |
 
 ### Statistical Analysis
 

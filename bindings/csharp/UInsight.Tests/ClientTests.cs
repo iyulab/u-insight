@@ -320,6 +320,53 @@ public class ClientTests : IDisposable
     }
 
     [Fact]
+    public void UnivariateOutliers_names_the_far_value_and_its_scale()
+    {
+        double[] data = [1, 2, double.NaN, 3, 2.5, 100, 2, 3, 2, 1.5, 2.2];
+        foreach (var method in new[] { OutlierMethodKind.Iqr, OutlierMethodKind.ModifiedZScore, OutlierMethodKind.Hampel })
+        {
+            var found = _client.UnivariateOutliers(data, method);
+            Assert.Equal(method, found.Method);
+            Assert.Equal([5], found.Indices);
+            Assert.Single(found.Scores);
+            Assert.InRange(found.Center, found.LowerFence, found.UpperFence);
+            Assert.Equal(method == OutlierMethodKind.Iqr ? OutlierScale.Iqr : OutlierScale.Mad, found.Scale);
+        }
+
+        // mean ± 3 standard deviations, and the far value widens its own fence past itself
+        var z = _client.UnivariateOutliers([1, 2, 3], OutlierMethodKind.ZScore);
+        Assert.Empty(z.Indices);
+        Assert.Equal((-1.0, 5.0, 2.0, 1.0), (z.LowerFence, z.UpperFence, z.Center, z.Spread));
+        Assert.Equal(OutlierScale.StandardDeviation, z.Scale);
+    }
+
+    [Fact]
+    public void UnivariateOutliers_of_mostly_equal_values_are_only_the_far_ones()
+    {
+        var counts = new double[30];
+        (counts[3], counts[9]) = (500, 1);
+        foreach (var method in new[] { OutlierMethodKind.Iqr, OutlierMethodKind.ModifiedZScore, OutlierMethodKind.Hampel })
+        {
+            var found = _client.UnivariateOutliers(counts, method);
+            Assert.Equal([3], found.Indices);
+            Assert.Equal(OutlierScale.MeanAbsoluteDeviation, found.Scale);
+        }
+    }
+
+    [Fact]
+    public void UnivariateOutliers_refuses_what_has_no_scale()
+    {
+        Assert.Equal("degenerate_data",
+            Assert.Throws<InsightException>(() => _client.UnivariateOutliers([4, 4, 4, 4])).ErrorCode);
+        Assert.Equal("insufficient_data",
+            Assert.Throws<InsightException>(() => _client.UnivariateOutliers([1, double.NaN, 2])).ErrorCode);
+        Assert.Equal("insufficient_data",
+            Assert.Throws<InsightException>(() => _client.UnivariateOutliers([])).ErrorCode);
+        Assert.Equal("unknown_option",
+            Assert.Throws<InsightException>(() => _client.UnivariateOutliers([1, 2, 3], (OutlierMethodKind)9)).ErrorCode);
+    }
+
+    [Fact]
     public void Mahalanobis_DetectsOutlier()
     {
         // Need enough data points for covariance matrix

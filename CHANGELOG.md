@@ -8,6 +8,12 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+### Added
+
+- The outliers of one series over the C ABI and .NET: `insight_univariate_outliers` and
+  `InsightClient.UnivariateOutliers(data, method)`, with the four methods, fences, scores and `scale` that
+  `detect_univariate_outliers` has in the WASM package.
+
 ## [0.47.0] - 2027-01-01
 
 The .NET client is `UInsight` 0.47.0.

@@ -499,6 +499,52 @@ public sealed class InsightClient : IDisposable
     }
 
     /// <summary>
+    /// Finds the outliers of one series of values.
+    /// </summary>
+    /// <param name="data">The values. NaN and infinite values are skipped.</param>
+    /// <param name="method">How the fences are set (default: Tukey's).</param>
+    /// <exception cref="InsightException">
+    /// There are fewer than 3 finite values (<c>insufficient_data</c>), or they are all the
+    /// same (<c>degenerate_data</c>): there is no scale to call one of them far on.
+    /// </exception>
+    public OutlierResult UnivariateOutliers(
+        double[] data,
+        OutlierMethodKind method = OutlierMethodKind.Iqr)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        var native = new NativeStructs.COutlierResult();
+
+        unsafe
+        {
+            fixed (double* ptr = data)
+            {
+                Native.ThrowIfFailed(
+                    Native.insight_univariate_outliers(ptr, (uint)data.Length, (uint)method, ref native));
+            }
+        }
+
+        try
+        {
+            return new OutlierResult
+            {
+                Method = method,
+                Indices = Array.ConvertAll(CopyU32Array(native.Indices, native.Count), i => (int)i),
+                Scores = CopyF64Array(native.Scores, native.Count),
+                LowerFence = native.LowerFence,
+                UpperFence = native.UpperFence,
+                Center = native.Center,
+                Spread = native.Spread,
+                Scale = (OutlierScale)native.Scale
+            };
+        }
+        finally
+        {
+            Native.insight_free_labels(native.Indices, native.Count);
+            Native.insight_free_f64_array(native.Scores, native.Count);
+        }
+    }
+
+    /// <summary>
     /// Runs Mahalanobis distance outlier detection.
     /// </summary>
     /// <param name="data">Rows are observations, columns are variables.</param>
@@ -1099,6 +1145,62 @@ public class AnomalyResult
     public uint AnomalyCount { get; init; }
     /// <summary>Anomaly threshold used.</summary>
     public double Threshold { get; init; }
+}
+
+/// <summary>
+/// How <see cref="InsightClient.UnivariateOutliers"/> sets its fences. Numeric values match
+/// the native <c>INSIGHT_OUTLIER_*</c> constants.
+/// </summary>
+public enum OutlierMethodKind : uint
+{
+    /// <summary>Tukey's fences: 1.5 interquartile ranges beyond the quartiles.</summary>
+    Iqr = 0,
+    /// <summary>Three standard deviations from the mean. An outlier widens its own fence.</summary>
+    ZScore = 1,
+    /// <summary>The modified z-score: 3.5 robust standard deviations from the median.</summary>
+    ModifiedZScore = 2,
+    /// <summary>The Hampel identifier: 3 robust standard deviations from the median.</summary>
+    Hampel = 3,
+}
+
+/// <summary>What <see cref="OutlierResult.Spread"/> measures.</summary>
+public enum OutlierScale : uint
+{
+    /// <summary>The interquartile range.</summary>
+    Iqr = 0,
+    /// <summary>The sample standard deviation.</summary>
+    StandardDeviation = 1,
+    /// <summary>The median absolute deviation from the median.</summary>
+    Mad = 2,
+    /// <summary>
+    /// The mean absolute deviation from the median: used where the interquartile range or the
+    /// MAD is 0, half of the values or more being equal.
+    /// </summary>
+    MeanAbsoluteDeviation = 3,
+}
+
+/// <summary>The outliers of one series of values.</summary>
+public class OutlierResult
+{
+    /// <summary>The method asked for.</summary>
+    public OutlierMethodKind Method { get; init; }
+    /// <summary>Positions of the outliers in the data as given, ascending.</summary>
+    public int[] Indices { get; init; } = [];
+    /// <summary>
+    /// How far out each of them is: the distance from the centre in standard deviations, or for
+    /// <see cref="OutlierMethodKind.Iqr"/> the distance beyond the fence in interquartile ranges.
+    /// </summary>
+    public double[] Scores { get; init; } = [];
+    /// <summary>Values strictly below this are outliers.</summary>
+    public double LowerFence { get; init; }
+    /// <summary>Values strictly above this are outliers.</summary>
+    public double UpperFence { get; init; }
+    /// <summary>The median, or the mean for <see cref="OutlierMethodKind.ZScore"/>.</summary>
+    public double Center { get; init; }
+    /// <summary>The spread the fences were set from, always positive.</summary>
+    public double Spread { get; init; }
+    /// <summary>What <see cref="Spread"/> measures.</summary>
+    public OutlierScale Scale { get; init; }
 }
 
 /// <summary>Mahalanobis distance result.</summary>

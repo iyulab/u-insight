@@ -7,7 +7,8 @@
 - **CSV Profiling**: Column-level statistics, missing analysis, type inference
 - **Clustering**: K-Means++, Mini-Batch K-Means, DBSCAN, Hierarchical (4 linkages), HDBSCAN
 - **PCA**: Principal Component Analysis with auto-scaling
-- **Anomaly Detection**: Isolation Forest, Local Outlier Factor (LOF), Mahalanobis distance
+- **Anomaly Detection**: Isolation Forest, Local Outlier Factor (LOF), Mahalanobis distance, and the outliers of one
+  series (Tukey, z-score, modified z-score, Hampel)
 - **Statistical Analysis**: Pearson correlation, simple linear regression, Cramer's V
 - **Distribution**: Normality testing (KS, Jarque-Bera, Shapiro-Wilk, Anderson-Darling)
 - **Feature Importance**: Composite scores, ANOVA F-test, Mutual Information, Permutation Importance
@@ -115,6 +116,7 @@ public sealed class InsightClient : IDisposable
     AnomalyResult IsolationForest(double[,] data, uint nEstimators = 100, double contamination = 0.1, ulong seed = 42);
     AnomalyResult Lof(double[,] data, uint k = 20, double threshold = 1.5);
     MahalanobisResult Mahalanobis(double[,] data, double quantile = 0.975);   // exact Beta threshold
+    OutlierResult UnivariateOutliers(double[] data, OutlierMethodKind method = OutlierMethodKind.Iqr);   // Iqr | ZScore | ModifiedZScore | Hampel
 
     // Statistical Analysis
     CorrelationResult Correlation(double[,] data);

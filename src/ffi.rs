@@ -1280,6 +1280,137 @@ pub unsafe extern "C" fn insight_lof(
     }
 }
 
+// ── Univariate outlier FFI ──────────────────────────────────────────
+
+/// C-compatible result of [`insight_univariate_outliers`].
+#[repr(C)]
+pub struct COutlierResult {
+    /// Positions of the outliers in `data`, ascending. Caller must free with
+    /// `insight_free_labels`.
+    pub indices: *mut u32,
+    /// How far out each of them is, in the method's units. Caller must free
+    /// with `insight_free_f64_array`.
+    pub scores: *mut f64,
+    /// Number of outliers: the length of `indices` and of `scores`.
+    pub count: u32,
+    /// What `spread` measures: one of `INSIGHT_OUTLIER_SCALE_*`.
+    pub scale: u32,
+    /// Values strictly below this are outliers.
+    pub lower_fence: f64,
+    /// Values strictly above this are outliers.
+    pub upper_fence: f64,
+    /// The median, or the mean under `INSIGHT_OUTLIER_ZSCORE`.
+    pub center: f64,
+    /// The spread the fences were set from, always positive.
+    pub spread: f64,
+}
+
+/// Method codes for [`insight_univariate_outliers`]. Tukey's fences: 1.5
+/// interquartile ranges beyond the quartiles.
+pub const INSIGHT_OUTLIER_IQR: u32 = 0;
+/// Three standard deviations from the mean.
+pub const INSIGHT_OUTLIER_ZSCORE: u32 = 1;
+/// The modified z-score: 3.5 robust standard deviations from the median.
+pub const INSIGHT_OUTLIER_MODIFIED_ZSCORE: u32 = 2;
+/// The Hampel identifier: 3 robust standard deviations from the median.
+pub const INSIGHT_OUTLIER_HAMPEL: u32 = 3;
+
+/// `COutlierResult.scale`: the interquartile range.
+pub const INSIGHT_OUTLIER_SCALE_IQR: u32 = 0;
+/// The sample standard deviation.
+pub const INSIGHT_OUTLIER_SCALE_STD_DEV: u32 = 1;
+/// The median absolute deviation from the median.
+pub const INSIGHT_OUTLIER_SCALE_MAD: u32 = 2;
+/// The mean absolute deviation from the median: used where the interquartile
+/// range or the MAD is 0, half of the values or more being equal.
+pub const INSIGHT_OUTLIER_SCALE_MEAN_ABS_DEV: u32 = 3;
+
+/// Finds the outliers of one series of `n` values.
+///
+/// `method`: one of `INSIGHT_OUTLIER_IQR` (0) / `_ZSCORE` (1) /
+/// `_MODIFIED_ZSCORE` (2) / `_HAMPEL` (3). NaN and infinite values are
+/// skipped; positions are into `data` as given.
+///
+/// Fewer than 3 finite values is `INSIGHT_ERR_INSUFFICIENT_DATA`, and values
+/// that are all the same `INSIGHT_ERR_DEGENERATE_DATA`: there is no scale to
+/// call one of them far on.
+///
+/// # Safety
+/// - `data` must point to `n` contiguous f64 values.
+/// - `out` must point to a valid `COutlierResult`.
+/// - Caller must free `out.indices` with `insight_free_labels` and
+///   `out.scores` with `insight_free_f64_array`, both with `out.count`.
+#[no_mangle]
+pub unsafe extern "C" fn insight_univariate_outliers(
+    data: *const f64,
+    n: u32,
+    method: u32,
+    out: *mut COutlierResult,
+) -> i32 {
+    use crate::profiling::{OutlierMethod, OutlierScale};
+    let result = panic::catch_unwind(|| {
+        if absent(data, n) || out.is_null() {
+            return refuse(INSIGHT_ERR_NULL_PTR, "null pointer");
+        }
+        let method = match method {
+            INSIGHT_OUTLIER_IQR => OutlierMethod::Iqr,
+            INSIGHT_OUTLIER_ZSCORE => OutlierMethod::Zscore,
+            INSIGHT_OUTLIER_MODIFIED_ZSCORE => OutlierMethod::ModifiedZscore,
+            INSIGHT_OUTLIER_HAMPEL => OutlierMethod::Hampel,
+            other => {
+                return unknown_selector(
+                    "method",
+                    other,
+                    &[
+                        INSIGHT_OUTLIER_IQR,
+                        INSIGHT_OUTLIER_ZSCORE,
+                        INSIGHT_OUTLIER_MODIFIED_ZSCORE,
+                        INSIGHT_OUTLIER_HAMPEL,
+                    ],
+                    format!(
+                        "method must be 0 (IQR), 1 (z-score), 2 (modified z-score) or 3 (Hampel), got {other}"
+                    ),
+                );
+            }
+        };
+        let values = unsafe { view(data, n as usize) };
+        let found = match crate::profiling::detect_outliers_slice(values, method) {
+            Ok(r) => r,
+            Err(e) => return fail(&e),
+        };
+
+        let positions: Vec<u32> = found.indices.iter().map(|&i| i as u32).collect();
+        let mut indices = positions.into_boxed_slice();
+        let mut scores = found.scores.into_boxed_slice();
+        unsafe {
+            (*out) = COutlierResult {
+                indices: indices.as_mut_ptr(),
+                scores: scores.as_mut_ptr(),
+                count: indices.len() as u32,
+                scale: match found.scale {
+                    OutlierScale::Iqr => INSIGHT_OUTLIER_SCALE_IQR,
+                    OutlierScale::StdDev => INSIGHT_OUTLIER_SCALE_STD_DEV,
+                    OutlierScale::Mad => INSIGHT_OUTLIER_SCALE_MAD,
+                    OutlierScale::MeanAbsDev => INSIGHT_OUTLIER_SCALE_MEAN_ABS_DEV,
+                },
+                lower_fence: found.lower_fence,
+                upper_fence: found.upper_fence,
+                center: found.center,
+                spread: found.spread,
+            };
+        }
+        std::mem::forget(indices);
+        std::mem::forget(scores);
+
+        INSIGHT_OK
+    });
+
+    match result {
+        Ok(code) => code,
+        Err(_) => refuse(INSIGHT_ERR_PANIC, "panic in insight_univariate_outliers"),
+    }
+}
+
 // ── Correlation FFI ─────────────────────────────────────────────────
 
 /// C-compatible correlation result.
@@ -3001,6 +3132,94 @@ mod tests {
             threshold: 0.0,
         };
         let rc = unsafe { insight_lof(ptr::null(), 10, 2, 5, 1.5, &mut result) };
+        assert_eq!(rc, INSIGHT_ERR_NULL_PTR);
+    }
+
+    // ── Univariate outlier FFI tests ──
+
+    fn no_outliers() -> COutlierResult {
+        COutlierResult {
+            indices: ptr::null_mut(),
+            scores: ptr::null_mut(),
+            count: 0,
+            scale: 0,
+            lower_fence: 0.0,
+            upper_fence: 0.0,
+            center: 0.0,
+            spread: 0.0,
+        }
+    }
+
+    #[test]
+    fn ffi_univariate_outliers_matches_the_library() {
+        use crate::profiling::{detect_outliers_slice, OutlierMethod};
+        let spread_out = [1.0, 2.0, f64::NAN, 3.0, 2.5, 100.0, 2.0, 3.0, 2.0, 1.5, 2.2];
+        let mut mostly_zero = [0.0; 30];
+        (mostly_zero[3], mostly_zero[9]) = (500.0, 1.0);
+        let methods = [
+            (INSIGHT_OUTLIER_IQR, OutlierMethod::Iqr),
+            (INSIGHT_OUTLIER_ZSCORE, OutlierMethod::Zscore),
+            (
+                INSIGHT_OUTLIER_MODIFIED_ZSCORE,
+                OutlierMethod::ModifiedZscore,
+            ),
+            (INSIGHT_OUTLIER_HAMPEL, OutlierMethod::Hampel),
+        ];
+        let mut scales = Vec::new();
+        for data in [&spread_out[..], &mostly_zero[..]] {
+            for (code, method) in methods {
+                let want = detect_outliers_slice(data, method).expect("values that vary");
+                let mut got = no_outliers();
+                let rc = unsafe {
+                    insight_univariate_outliers(data.as_ptr(), data.len() as u32, code, &mut got)
+                };
+                assert_eq!(rc, INSIGHT_OK);
+                let n = got.count as usize;
+                let (indices, scores) = unsafe {
+                    (
+                        slice::from_raw_parts(got.indices, n).to_vec(),
+                        slice::from_raw_parts(got.scores, n).to_vec(),
+                    )
+                };
+                let positions: Vec<u32> = want.indices.iter().map(|&i| i as u32).collect();
+                assert_eq!((indices, scores), (positions, want.scores));
+                assert_eq!(
+                    [got.lower_fence, got.upper_fence, got.center, got.spread],
+                    [want.lower_fence, want.upper_fence, want.center, want.spread]
+                );
+                scales.push(got.scale);
+                unsafe {
+                    insight_free_labels(got.indices, got.count);
+                    insight_free_f64_array(got.scores, got.count);
+                }
+            }
+        }
+        assert_eq!(scales, [0, 1, 2, 2, 3, 1, 3, 3]);
+    }
+
+    #[test]
+    fn ffi_univariate_outliers_refuses() {
+        let call = |data: &[f64], method| {
+            let mut out = no_outliers();
+            let rc = unsafe {
+                insight_univariate_outliers(data.as_ptr(), data.len() as u32, method, &mut out)
+            };
+            (rc, last_error_body().expect("a body")["code"].clone())
+        };
+        let refused = |rc: i32, code: &str| (rc, serde_json::json!(code));
+        assert_eq!(
+            call(&[1.0, f64::NAN, 2.0], 0),
+            refused(INSIGHT_ERR_INSUFFICIENT_DATA, "insufficient_data")
+        );
+        assert_eq!(
+            call(&[4.0; 9], 3),
+            refused(INSIGHT_ERR_DEGENERATE_DATA, "degenerate_data")
+        );
+        assert_eq!(
+            call(&[1.0, 2.0, 3.0], 4),
+            refused(INSIGHT_ERR_INVALID_PARAM, "unknown_option")
+        );
+        let rc = unsafe { insight_univariate_outliers(ptr::null(), 3, 0, &mut no_outliers()) };
         assert_eq!(rc, INSIGHT_ERR_NULL_PTR);
     }
 
