@@ -10,7 +10,7 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ### Changed
 
-- Requires u-analytics 0.41; nothing u-insight uses changed.
+- Requires u-analytics 0.42; nothing u-insight uses changed.
 
 ### Fixed
 
