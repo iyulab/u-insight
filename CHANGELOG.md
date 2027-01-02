@@ -8,6 +8,10 @@ Maintained from 0.11.0 onward; earlier entries list release dates only (see git 
 
 ## [Unreleased]
 
+### Changed
+
+- Requires u-analytics 0.41; nothing u-insight uses changed.
+
 ### Fixed
 
 - WebAssembly: an array where an object belongs (`hierarchical(points, ["ward"])`) was read as the object's fields in order; it is refused
